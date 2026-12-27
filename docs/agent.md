@@ -9,12 +9,12 @@ The editor doubles as a local MCP server. The same executable launched with `--m
 3. With the intended photo open, choose **Edit → Allow agent for this photo… → Allow this photo**. A **Stop agent** button appears in the toolbar. Only one editor window can grant access at a time.
 4. Check the results and save or export from the editor yourself. **Stop agent**, opening another photo or project, and closing the window revoke access. To remove the client registration, use `codex mcp remove raw-processing`.
 
-Example commands for the 1.3.7 test builds in their default locations follow.
+If you installed 1.3.7 in the default location, use the command for your platform.
 
 macOS Terminal
 
 ```sh
-codex mcp add raw-processing -- '/Applications/Raw Processing Lab – Gradient and Agent.app/Contents/MacOS/Raw Processing Lab – Gradient and Agent' --mcp
+codex mcp add raw-processing -- '/Applications/Raw Processing.app/Contents/MacOS/Raw Processing' --mcp
 ```
 
 Windows PowerShell

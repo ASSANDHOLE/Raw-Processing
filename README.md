@@ -4,14 +4,14 @@ A non-destructive RAW photo editor for **Apple silicon and Windows**. Use differ
 
 **[Quick start · Your first edit](docs/guide.md)** — Set exposure, darken a bright sky and export a copy.
 
-The installers below are **1.3.5**. The **1.3.7** source on `main` adds [multipoint gradients and linked masks](docs/local-masks.md#gradients-with-multiple-peaks), White ceiling and [Codex integration](docs/agent.md).
+**New in 1.3.7** · [Multipoint gradients and linked masks](docs/local-masks.md#gradients-with-multiple-peaks), White ceiling for clipped lights and [opt-in Codex integration](docs/agent.md).
 
-| Download 1.3.5 | Signing and notarization |
+| Download 1.3.7 | Signing and notarization |
 | --- | --- |
-| [macOS · Apple silicon (DMG)](https://github.com/ASSANDHOLE/Raw-Processing/releases/download/v1.3.5/Raw-Processing-1.3.5-arm64.dmg) | The disk image and app are **signed with Developer ID and notarized by Apple**. |
-| [Windows · x64 (MSI)](https://github.com/ASSANDHOLE/Raw-Processing/releases/download/v1.3.5/Raw-Processing-1.3.5-windows-x64.msi) | The installer and editor are **unsigned**. Windows may show an unknown publisher or a SmartScreen warning. |
+| [macOS · Apple silicon (DMG)](https://github.com/ASSANDHOLE/Raw-Processing/releases/download/v1.3.7/Raw-Processing-1.3.7-arm64.dmg) | The disk image and app are **signed with Developer ID and notarized by Apple**. |
+| [Windows · x64 (MSI)](https://github.com/ASSANDHOLE/Raw-Processing/releases/download/v1.3.7/Raw-Processing-1.3.7-windows-x64.msi) | The installer and editor are **unsigned**. Windows may show an unknown publisher or a SmartScreen warning. |
 
-[Release notes and SHA-256 checksums](https://github.com/ASSANDHOLE/Raw-Processing/releases/tag/v1.3.5) · [Build on macOS or Windows](docs/BUILD.md)
+[Release notes and SHA-256 checksums](https://github.com/ASSANDHOLE/Raw-Processing/releases/tag/v1.3.7) · [Mac installation](packaging/macos/INSTALL.md) · [Build on macOS or Windows](docs/BUILD.md)
 
 [RAW refinement](#raw-refinement) · [RAW denoising](#raw-denoising) · [SAM and ViTMatte](#sam-and-vitmatte) · [Curves](#preview-affected-colors) · [Fine control](#fine-control-and-pixel-editing) · [HDR accuracy](#hdr-accuracy)
 
@@ -80,7 +80,7 @@ In **Hue vs Sat**, use **Pick from photo** on an orange petal and turn on **Prev
 ## Fine control and pixel editing
 
 - **Gradient points** · Draw a gradient, then open **Shape → Gradient points…** to set up to 16 positions and strengths. Choose **Within** to clip a gradient to a second mask, including an object selection. Hover for the local strength. [Mask guide](docs/local-masks.md#gradients-with-multiple-peaks)
-- **Local agent control** · In a 1.3.7 build, **Edit → Allow agent for this photo…** lets an MCP client inspect the current viewport, sample linear RGB and make undoable edits. Access ends when you change photos or stop it. [Connect Codex](docs/agent.md)
+- **Local agent control** · **Edit → Allow agent for this photo…** lets an MCP client inspect the current viewport, sample linear RGB and make undoable edits. Access ends when you change photos or stop it. [Connect Codex](docs/agent.md)
 - **Highlight recovery** · On a single mosaic RAW, **Inpaint highlights** estimates nearby color. **White ceiling** gives fully clipped light cores equal RGB at the white-balanced sensor peak. Exposure and later grades can still alter the result. These options cannot recover detail that the sensor never recorded.
 - **Hue** · Use the arrow keys for 0.1° steps, Shift-drag for finer control, or type a value to 0.01°.
 - **Curves** · Shift-drag a point vertically at one-tenth speed while keeping its input fixed. In a tone curve, type a change such as −0.05 EV.

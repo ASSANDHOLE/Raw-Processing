@@ -7,13 +7,13 @@
 3. Eject the disk image and launch **Raw Processing** from Applications.
 4. If prompted about Sony ARW files, choose **Make Default** to open them in Raw Processing or **Keep Current** to preserve your viewer. You can choose **File → Make Default for Sony ARW…** later.
 
-The build targets Apple silicon on macOS 14 or later. It was tested on macOS 27.3.0. This personal build is locally signed and has no Apple notarization ticket. Another Mac may show a verification warning. Review [Apple’s guidance on opening apps safely](https://support.apple.com/en-us/102445) before approving a trusted copy. Keep system security enabled.
+The [1.3.7 release](https://github.com/ASSANDHOLE/Raw-Processing/releases/tag/v1.3.7) targets Apple silicon on macOS 14 or later and was tested on macOS 27.3. The release DMG and app are signed with Developer ID and notarized by Apple. The DMG includes the notarization ticket.
 
 ## Projects and models
 
 - The regular app declares **.rawproc** as its own document type. Finder can also offer it under Open With for camera RAW images. It leaves existing user choices in place.
 - For **.rawproc.json**, choose **File → Open project**. Finder also recognizes that suffix as ordinary JSON. Avoid changing the default for all JSON files.
-- New mask projects use pipeline 26. Keep an original copy with **Save project as** when older editors still need to read it.
+- If you need an older editor to open the original project, use **Save project as** before adding gradient points, linking masks with **Within** or choosing **White ceiling**. These features require 1.3.7 or later.
 - Keep the original RAW file or capture group with its project. The DMG contains the editor, resources and native libraries. It excludes photos and personal projects.
 - SAM and ViTMatte reuse verified files from the standard RawProcessing models folder in your account’s Library/Application Support. On another Mac, install the models on first use or select the folder containing your existing files. Previously saved masks still open offline.
 

@@ -1,6 +1,6 @@
 # Your first edit
 
-Try this with a photo that has a bright sky and a dark foreground. The walkthrough works in [1.3.5](https://github.com/ASSANDHOLE/Raw-Processing/releases/tag/v1.3.5) and later.
+Try this with a photo that has a bright sky and a dark foreground. Start with [Raw Processing 1.3.7](https://github.com/ASSANDHOLE/Raw-Processing/releases/tag/v1.3.7).
 
 ## Set the exposure
 
@@ -22,8 +22,8 @@ Turn off **Show overlays** to hide the guides. Toggle the checkbox beside the se
 - **File → Save project** keeps your adjustments editable. The project still needs the original RAW, so keep both files together.
 - **Export photograph…** creates a finished image. Choose **JPEG** for SDR or **HEIC** with **Dynamic range → HDR · Rec.2020 PQ** for an HDR display. Click **Choose file…**.
 
-## In newer builds
+## Fine-tune the mask
 
-Press **M** in 1.3.6 or later to preview mask strength. In 1.3.7, use [Gradient points and Within](local-masks.md#gradients-with-multiple-peaks) to vary the effect or limit it to an object. If you’ll reopen the project in an older version, use **Save project as** first.
+Press **M** to preview mask strength. Use [Gradient points and Within](local-masks.md#gradients-with-multiple-peaks) to vary the effect or limit it to an object. If you’ll reopen the project in an older version, use **Save project as** first.
 
 [Illustrated examples](../README.md#raw-refinement) · [Object selection](local-masks.md#object-selection) · [HDR preview](../README.md#hdr-accuracy) · [Connect Codex in 1.3.7](agent.md)
