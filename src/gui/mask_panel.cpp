@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR GPL-3.0-or-later
 // Copyright (c) 2026 Raw Processing contributors
 #include "mask_panel.hpp"
+#include "viewport.hpp"
 #include "adjustment_panel.hpp"
 #include "curve_editor.hpp"
 #include "mask_edge_controls.hpp"
@@ -158,6 +159,31 @@ MaskPanel::MaskPanel(QWidget *parent, Viewport *display) : QWidget(parent), disp
     operation_->setObjectName("maskOperation");
     operation_->addItems({"Add", "Subtract", "Intersect"});
     shapeForm->addRow("Combine", operation_);
+    mask_strength_ = number(this, "shapeStrength", 0, 100, 100, " %");
+    mask_strength_->setToolTip(tr("Scale this shape before Add, Subtract or Intersect. Set strength scales the combined result."));
+    shapeForm->addRow(tr("Mask strength"), mask_strength_);
+    connect(mask_strength_, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        update([value](auto &, auto *shape) {
+            if (shape) shape->opacity = float(value / 100);
+        }, tr("Mask strength"));
+    });
+    gradient_curve_ = new QComboBox(this);
+    gradient_curve_->setObjectName("gradientCurve");
+    gradient_curve_->addItems({tr("Smooth"), tr("Linear")});
+    shapeForm->addRow(tr("Falloff"), gradient_curve_);
+    midpoint_ = number(this, "gradientMidpoint", 5, 95, 50, " %");
+    midpoint_->setToolTip(tr("Distance along the gradient at half strength. Drag the diamond on the photo or enter 50% to center it."));
+    shapeForm->addRow(tr("Midpoint"), midpoint_);
+    connect(gradient_curve_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        update([index](auto &, auto *shape) {
+            if (shape && shape->kind == "linear") shape->gradient_linear = index == 1;
+        }, tr("Gradient falloff"));
+    });
+    connect(midpoint_, &QDoubleSpinBox::valueChanged, this, [this](double value) {
+        update([value](auto &, auto *shape) {
+            if (shape && shape->kind == "linear") shape->gradient_midpoint = float(value / 100);
+        }, tr("Gradient midpoint"));
+    });
     rotation_ = number(this, "maskRotation", -180, 180, 0, "°");
     rotation_->setDecimals(1);
     rotation_->setWrapping(true);
@@ -232,9 +258,39 @@ MaskPanel::MaskPanel(QWidget *parent, Viewport *display) : QWidget(parent), disp
             },
             "Mask invert");
     });
-    fill_ = new QCheckBox("Show selected shape fill", this);
-    shapeForm->addRow(fill_);
-    connect(fill_, &QCheckBox::toggled, this, &MaskPanel::selectionChanged);
+    auto *preview = new QHBoxLayout;
+    fill_ = new QCheckBox(tr("Show mask (M)"), this);
+    fill_->setObjectName("showMaskStrength");
+    fill_->setToolTip(tr("Preview the selected shape or the visible shapes in a set. Includes feathering and strength, before range filters and other sets."));
+    preview_style_ = new QComboBox(this);
+    preview_style_->setObjectName("maskPreviewStyle");
+    preview_style_->addItems({tr("Tint"), tr("Grayscale")});
+    preview->addWidget(fill_);
+    auto *readout = new QLabel(this);
+    readout->setObjectName("maskStrengthReadout");
+    readout->setMinimumWidth(readout->fontMetrics().horizontalAdvance("100%"));
+    readout->setAlignment(Qt::AlignCenter);
+    readout->setToolTip(tr("Mask strength under the pointer, before range filters and other sets."));
+    preview->addWidget(readout);
+    preview->addStretch();
+    if (display_)
+        connect(display_, &Viewport::hovered, this, [this, readout](QPointF point) {
+            if (!fill_->isChecked() || !isVisible()) return;
+            const auto value = display_->maskStrengthAt(display_->widgetAt(point));
+            readout->setText(value ? QString::number(qRound(*value * 100)) + "%" : QString());
+        });
+    connect(this, &MaskPanel::selectionChanged, readout, &QLabel::clear);
+    preview->addWidget(preview_style_);
+    layout->addLayout(preview);
+    connect(fill_, &QCheckBox::toggled, this, [this](bool on) {
+        if (on && display_)
+            display_->setOverlaysVisible(true);
+        emit selectionChanged();
+    });
+    connect(preview_style_, &QComboBox::currentIndexChanged, this, [this] {
+        if (fill_->isChecked()) emit selectionChanged();
+        else fill_->setChecked(true);
+    });
     group_controls_ = new QWidget(this);
     group_controls_->setAccessibleName(tr("Shared adjustments"));
     auto *form = new QFormLayout(group_controls_);
@@ -428,7 +484,7 @@ void MaskPanel::setEdits(const Edits &edits, bool ready, const nlohmann::json &m
         for (const auto &s : g.shapes) {
             auto *child = new QTreeWidgetItem(
                 item, {QString::fromStdString(s.operation + " · " +
-                                              (s.kind == "raster" ? "object selection" : s.kind)) +
+                                              (s.kind == "raster" ? "object selection" : s.kind == "linear" ? "gradient" : s.kind)) +
                        QString(" %1").arg(s.id)});
             child->setData(0, Qt::UserRole, g.id);
             child->setData(0, Qt::UserRole + 1, s.id);
@@ -483,7 +539,22 @@ void MaskPanel::refreshSelection() {
     operation_->setEnabled(shape);
     const bool ellipse = shape && shape->kind == "ellipse";
     auto *form = static_cast<QFormLayout *>(shape_controls_->layout());
+    const bool gradient = shape && shape->kind == "linear";
     form->setRowVisible(rotation_, ellipse);
+    form->setRowVisible(midpoint_, gradient);
+    form->setRowVisible(gradient_curve_, gradient);
+    form->setRowVisible(radius_, !gradient);
+    form->setRowVisible(brush_softness_, !gradient);
+    form->setRowVisible(findChild<QPushButton *>("maskEdges"), !gradient);
+    fill_->setEnabled(selected);
+    preview_style_->setEnabled(selected);
+    mask_strength_->setEnabled(shape);
+    if (shape)
+        mask_strength_->setValue(shape->opacity * 100);
+    if (gradient) {
+        gradient_curve_->setCurrentIndex(shape->gradient_linear ? 1 : 0);
+        midpoint_->setValue(shape->gradient_midpoint * 100);
+    }
     if (ellipse)
         rotation_->setValue(shape->rotation);
     feather_->setEnabled(shape && shape->kind != "raster");
@@ -889,6 +960,8 @@ void MaskPanel::geometry(int group, int shape, const MaskShape &value) {
                     s.points = value.points;
                     if (s.kind == "ellipse")
                         s.rotation = value.rotation;
+                    if (s.kind == "linear")
+                        s.gradient_midpoint = value.gradient_midpoint;
                 }
     emit edited(e, "Mask geometry");
 }
@@ -959,6 +1032,13 @@ void MaskPanel::reorder(int direction) {
 }
 bool MaskPanel::fill() const {
     return fill_->isChecked();
+}
+bool MaskPanel::monochromePreview() const {
+    return preview_style_->currentIndex() == 1;
+}
+void MaskPanel::togglePreview() {
+    if (fill_->isEnabled())
+        fill_->toggle();
 }
 float MaskPanel::brushSoftness() const {
     return float(brush_softness_->value());
@@ -1100,12 +1180,14 @@ void MaskPanel::help() {
         "still shows its region for editing.</p><p><b>Detailed behavior:</b> "
         "feather starts inward for drawn shapes; Refine edges / feather also offers Centered, Outside and "
         "custom start/end positions, with a live curve in its ? helper. Linear gradients run from no "
-        "adjustment at the first point to "
-        "full at the second. Brightness range is measured in stops relative to 18% gray on the globally "
+        "adjustment at the first point to full at the second. Hold Shift to snap the angle in 15° steps. "
+        "Move the diamond to position half strength. Drag the shaft to move the gradient. "
+        "Choose Smooth or Linear in Shape, and use Invert to reverse the direction. Brightness range is measured in stops relative to 18% gray on the globally "
         "developed image (or reconstructed image when Ignore global is on), including values above SDR "
         "white. Pick brightness from photo selects half a stop on either side of the clicked pixel. "
-        "Adjust From, To and Range softness to refine it. Local edits do not move that range. Shape fill "
-        "shows the outline's area, not the feather or brightness/color restrictions. Local adjustments apply "
+        "Adjust From, To and Range softness to refine it. Local edits do not move that range. Show mask (M) "
+        "previews the selected shape or the visible shapes in the selected set. It includes feathering "
+        "and strength before brightness and color restrictions. Move the pointer to read the percentage. Local adjustments apply "
         "before crop/straighten; ordinary sets follow list order, then exclusive sets apply last.</p>");
     l->addWidget(text);
     auto *preview = new QPushButton("Selected mask: live feather curve…", d);

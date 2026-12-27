@@ -35,6 +35,17 @@ std::vector<MaskPoint> handles(const MaskShape &s) {
     }
     return s.points;
 }
+MaskPoint gradientPoint(const MaskShape &shape, float t) {
+    const auto a = shape.points.front(), b = shape.points.back();
+    return {std::lerp(a.x, b.x, t), std::lerp(a.y, b.y, t)};
+}
+MaskPoint snapped(MaskPoint fixed, MaskPoint point) {
+    const double x = point.x - fixed.x, y = point.y - fixed.y;
+    const double step = std::numbers::pi / 12;
+    const double angle = std::round(std::atan2(y, x) / step) * step;
+    const double radius = std::hypot(x, y);
+    return {float(fixed.x + radius * std::cos(angle)), float(fixed.y + radius * std::sin(angle))};
+}
 void resizeEllipse(MaskShape &shape, int vertex, MaskPoint pointer) {
     // Fix the diagonal corner in the authored plane. Store the new two
     // corners in the local axes of the ellipse about its new center.
@@ -170,7 +181,8 @@ QPainterPath MaskOverlay::path(const MaskShape &s) const {
     }
     return projected;
 }
-void MaskOverlay::set(std::vector<CanvasMask> shapes, int group, int selected, bool enabled, bool fill) {
+void MaskOverlay::set(std::vector<CanvasMask> shapes, int group, int selected, bool enabled, bool fill, MaskPreview preview) {
+    preview_ = preview;
     shapes_ = std::move(shapes);
     outlines_.clear();
     std::erase_if(raster_paths_, [&](const auto &v) {
@@ -244,6 +256,11 @@ MaskOverlay::Hit MaskOverlay::hit(QPointF p) const {
         for (size_t i = 0; i < points.size(); ++i)
             if (QLineF(widget(m.shape, points[i]), p).length() <= 10)
                 return {m.group, m.shape.id, int(i), false};
+        if (selected && m.shape.kind == "linear" && m.shape.points.size() == 2) {
+            const auto mid = widget(m.shape, gradientPoint(m.shape, m.shape.gradient_midpoint));
+            if (QLineF(mid, p).length() <= 10)
+                return {m.group, m.shape.id, 2, false};
+        }
         auto &cached = outline(m);
         const auto point = p - (view_.widgetAt({0, 0}) - cached.origin);
         const auto bounds = cached.path.boundingRect();
@@ -354,6 +371,17 @@ bool MaskOverlay::move(QMouseEvent *e) {
                     const double step = e->modifiers().testFlag(Qt::ShiftModifier) ? 15. : .1;
                     live_.rotation = float(std::remainder(std::round(degrees / step) * step, 360.));
                 }
+            } else if (vertex_ >= 0 && live_.kind == "linear") {
+                if (vertex_ == 2) {
+                    const auto a = original_.points[0], b = original_.points[1];
+                    const float dx = b.x - a.x, dy = b.y - a.y;
+                    const float t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / std::max(dx*dx + dy*dy, 1e-12f);
+                    if (cursor_ != start_)
+                        live_.gradient_midpoint = std::clamp(t, .05f, .95f);
+                } else {
+                    live_.points[vertex_] = e->modifiers().testFlag(Qt::ShiftModifier)
+                        ? snapped(original_.points[vertex_ ^ 1], p) : p;
+                }
             } else if (vertex_ >= 0 && live_.kind == "ellipse") {
                 if (cursor_ != start_)
                     resizeEllipse(live_, vertex_, p);
@@ -393,7 +421,8 @@ bool MaskOverlay::move(QMouseEvent *e) {
                 QLineF(widget(draft_, draft_.points.back()), cursor_).length() >= 3)
                 draft_.points.push_back(p);
         } else if (!draft_.points.empty())
-            draft_.points.back() = p;
+            draft_.points.back() = draft_.kind == "linear" && e->modifiers().testFlag(Qt::ShiftModifier)
+                                       ? snapped(draft_.points.front(), p) : p;
         view_.invalidateGuides();
         return true;
     }
@@ -442,7 +471,7 @@ bool MaskOverlay::release(QMouseEvent *e) {
     return true;
 }
 bool MaskOverlay::hasOverlay() const {
-    return enabled_ && (!tool_.isEmpty() || !draft_.points.empty() ||
+    return enabled_ && ((fill_ && preview_.whole) || !tool_.isEmpty() || !draft_.points.empty() ||
            std::any_of(shapes_.begin(), shapes_.end(), [](const auto &s) { return s.visible; }));
 }
 void MaskOverlay::finish() {
@@ -495,6 +524,152 @@ bool MaskOverlay::key(QKeyEvent *e, bool shortcut) {
     view_.invalidateGuides();
     return true;
 }
+std::vector<MaskOverlay::SampleShape> MaskOverlay::previewShapes(const MaskShape *draft) const {
+    std::vector<SampleShape> samples;
+    const auto add = [&](const MaskShape &s) {
+        const bool current = geometry_ ? s.anchored && s.space == geometry_->space()
+                                       : view_.flip_ == 0;
+        samples.push_back({&s, current});
+    };
+    if (draft) {
+        add(*draft);
+        return samples;
+    }
+    for (const auto &m : shapes_) {
+        if (!m.visible || m.group != group_ || (selected_ && m.shape.id != selected_))
+            continue;
+        const auto &s = down_ && drag_group_ == m.group && drag_id_ == m.shape.id ? live_ : m.shape;
+        if (s.enabled || selected_)
+            add(s);
+    }
+    return samples;
+}
+
+float MaskOverlay::sample(std::span<const SampleShape> shapes, QPointF imagePoint, bool single) const {
+    float result = preview_.whole ? 1.f : 0.f;
+    for (auto entry : shapes) {
+        const auto &s = *entry.shape;
+        const auto q = entry.current ? MaskPoint{float(imagePoint.x()), float(imagePoint.y())}
+                                     : sensor(s, view_.widgetAt(imagePoint));
+        const float w = q.x < -1e8f || !std::isfinite(q.x) || !std::isfinite(q.y)
+                            ? 0.f : mask_weight(s, q.x, q.y);
+        if (single)
+            return w * preview_.strength;
+        if (s.operation == "add")
+            result = std::max(result, w);
+        else if (s.operation == "subtract")
+            result *= 1 - w;
+        else
+            result *= w;
+    }
+    return (preview_.invert ? 1 - result : result) * preview_.strength;
+}
+
+std::optional<float> MaskOverlay::strengthAt(QPointF point) const {
+    if (!fill_ || !enabled_ || !view_.overlaysVisible() || !view_.frameRect().contains(point))
+        return {};
+    const auto *draft = draft_.kind == "linear" && draft_.points.size() == 2 ? &draft_ : nullptr;
+    const auto shapes = previewShapes(draft);
+    if (shapes.empty() && (selected_ || !preview_.whole))
+        return {};
+    return sample(shapes, view_.imageAt(point), selected_ || draft);
+}
+
+void MaskOverlay::paintStrength(QPainter &p, const MaskShape *draft) const {
+    const auto shapes = previewShapes(draft);
+    if (shapes.empty() && (selected_ || !preview_.whole))
+        return;
+    // The GPU guide cache includes a margin for panning. Fill that margin too.
+    const auto canvas = p.deviceTransform().inverted().mapRect(QRectF(0, 0, p.device()->width(), p.device()->height()));
+    const auto area = view_.frameRect().intersected(canvas);
+    if (area.isEmpty())
+        return;
+    // Bound preview cost by the visible area and number of brush segments.
+    // Cursor readings always sample the original mask, even while dragging.
+    double cost = 0;
+    for (auto [s, current] : shapes) {
+        cost += current ? 1 : 10;
+        if (s->kind == "polygon" || s->kind == "brush")
+            cost += s->points.size() * .4;
+    }
+    const double budget = std::clamp(1800000. / std::max(1., cost), 12288., down_ ? 110000. : 720000.);
+    const double scale = std::min(view_.devicePixelRatioF(), std::sqrt(budget / (area.width() * area.height())));
+    const int width = std::max(1, qRound(area.width() * scale));
+    const int height = std::max(1, qRound(area.height() * scale));
+    QImage heat(width, height, QImage::Format_ARGB32_Premultiplied);
+    if (heat.isNull())
+        return;
+    const auto origin = view_.imageAt(area.topLeft());
+    const auto extent = view_.imageAt(area.bottomRight()) - origin;
+    const double dx = extent.x() / width, dy = extent.y() / height;
+    for (int y = 0; y < height; ++y) {
+        auto *row = reinterpret_cast<QRgb *>(heat.scanLine(y));
+        const double iy = origin.y() + (y + .5) * dy;
+        for (int x = 0; x < width; ++x) {
+            const float w = sample(shapes, {origin.x() + (x + .5) * dx, iy}, selected_ || draft);
+            const int v = qRound(255 * w);
+            row[x] = preview_.monochrome && fill_ ? qRgb(v, v, v)
+                                                   : qPremultiply(qRgba(24, 190, 255, qRound(166 * w)));
+        }
+    }
+    p.save();
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    p.drawImage(area, heat);
+    p.restore();
+}
+
+void MaskOverlay::gradientGuides(QPainter &p, const MaskShape &s, float strength) const {
+    if (s.points.size() != 2)
+        return;
+    const auto a = widget(s, s.points.front()), b = widget(s, s.points.back());
+    const auto length = QLineF(a, b).length();
+    if (length < 1)
+        return;
+    const auto mid = widget(s, gradientPoint(s, s.gradient_midpoint));
+    const QPointF normal = QPointF(a.y() - b.y(), b.x() - a.x()) / length;
+    const QRectF area = view_.frameRect().intersected(view_.rect());
+    if (area.isEmpty())
+        return;
+    const auto reach = std::hypot(area.width(), area.height()) + QLineF(area.center(), a).length() + length;
+    const QColor accent("#ffba67");
+    p.save();
+    p.setClipRect(area, Qt::IntersectClip);
+    const auto rail = [&](QPointF center, float fraction, bool middle) {
+        const QLineF guide(center - normal * reach, center + normal * reach);
+        p.setPen(QPen(QColor(0, 0, 0, 125), 2));
+        p.drawLine(guide);
+        p.setPen(QPen(middle ? accent : QColor(255, 255, 255, 215), 1, middle ? Qt::DashLine : Qt::SolidLine));
+        p.drawLine(guide);
+        if (length < (middle ? 140 : 55) || !area.contains(center))
+            return;
+        const int percent = qRound(100 * (s.invert ? 1 - fraction : fraction) * s.opacity * strength);
+        const QString label = QString::number(percent) + "%";
+        QRectF badge = p.fontMetrics().boundingRect(label).adjusted(-5, -2, 5, 2);
+        badge.moveCenter(center + normal * 26);
+        if (!area.contains(badge))
+            badge.moveCenter(center - normal * 26);
+        if (!area.contains(badge))
+            return;
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(18, 18, 22, 215));
+        p.drawRoundedRect(badge, 4, 4);
+        p.setPen(middle ? accent : Qt::white);
+        p.drawText(badge, Qt::AlignCenter, label);
+    };
+    rail(a, 0, false);
+    rail(b, 1, false);
+    rail(mid, .5f, true);
+    p.setPen(QPen(accent, 2));
+    p.drawLine(a, b);
+    p.setBrush(QColor("#24252a"));
+    for (auto v : {a, b})
+        p.drawEllipse(v, 5, 5);
+    p.setBrush(accent);
+    p.setPen(QPen(QColor("#24252a"), 1));
+    p.drawPolygon(QPolygonF{mid + QPointF(0,-7), mid + QPointF(7,0), mid + QPointF(0,7), mid + QPointF(-7,0)});
+    p.restore();
+}
+
 void MaskOverlay::paint(QPainter &p) {
     if (!view_.overlaysVisible() || !enabled_)
         return;
@@ -502,6 +677,11 @@ void MaskOverlay::paint(QPainter &p) {
     p.setRenderHint(QPainter::Antialiasing);
     p.save();
     p.setClipRect(view_.frameRect(), Qt::IntersectClip);
+    const bool grading = draft_.kind == "linear" && draft_.points.size() == 2 && draft_.points.front() != draft_.points.back();
+    if (grading)
+        paintStrength(p, &draft_);
+    else if (fill_ || (down_ && drag_id_ && live_.kind == "linear"))
+        paintStrength(p);
     for (const auto &m : shapes_) {
         if (!m.visible)
             continue;
@@ -517,8 +697,10 @@ void MaskOverlay::paint(QPainter &p) {
                            : m.shape.id == hover_id_ && m.group == hover_group_ ? QColor("#ffe1b3")
                                                                                 : QColor("#a9b2bd");
         p.setPen(QPen(color, selected ? 2 : 1, s.enabled ? Qt::SolidLine : Qt::DashLine));
-        p.setBrush(fill_ && selected ? QBrush(QColor(255, 150, 50, 40)) : Qt::NoBrush);
+        p.setBrush(Qt::NoBrush);
         p.drawPath(shape);
+        if (selected && s.kind == "linear" && !grading)
+            gradientGuides(p, s, s.enabled ? preview_.strength : 0);
         if (selected && s.kind == "brush" && s.feather > 0 && s.radius > s.feather) {
             auto core = s;
             core.radius -= s.feather;
@@ -554,6 +736,8 @@ void MaskOverlay::paint(QPainter &p) {
                     p.restore();
                 }
             }
+            if (s.kind == "linear")
+                continue;
             const auto c = s.kind == "ellipse" ? widget(s, centerOf(s)) : shape.boundingRect().center();
             p.drawLine(c - QPointF(6, 0), c + QPointF(6, 0));
             p.drawLine(c - QPointF(0, 6), c + QPointF(0, 6));
@@ -561,6 +745,8 @@ void MaskOverlay::paint(QPainter &p) {
     }
     p.restore();
     if (!draft_.points.empty()) {
+        if (grading)
+            gradientGuides(p, draft_, preview_.strength);
         const bool repair = draft_.kind == "brush" && view_.repair_color_.isValid();
         p.setPen(QPen(repair ? view_.repair_color_ : QColor("#ffba67"), 2, Qt::DashLine));
         p.setBrush(Qt::NoBrush);

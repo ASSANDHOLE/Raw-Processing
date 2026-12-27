@@ -30,7 +30,7 @@ target_sources(rawdev_desktop PRIVATE ${rawdev_native_appearance} src/gui/menu_c
     src/platform/macos/metal_processor.mm src/platform/macos/metal_renderer.mm
     src/platform/macos/reference_presets.mm src/platform/macos/preset_session.cpp
     src/platform/macos/preferred_presets.cpp src/platform/macos/preferred_presets.hpp
-    src/platform/macos/vitmatte_precision.cpp src/platform/macos/arw_handler.mm
+    src/platform/macos/arw_handler.mm
     src/platform/macos/sam_coreml.mm src/platform/macos/project_picker.mm src/platform/macos/window_header.mm "${metal_sources_header}")
 target_include_directories(rawdev_desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(rawdev_desktop PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")

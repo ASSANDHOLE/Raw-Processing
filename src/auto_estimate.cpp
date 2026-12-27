@@ -5,6 +5,7 @@
 #include <limits>
 #include <numeric>
 #include <tuple>
+#include <string_view>
 
 namespace rawdev {
 namespace {
@@ -36,30 +37,67 @@ Rgb cell(const RawFrame &f, int x, int y) {
         v *= f.reconstruction_scale / 65535.f;
     return srgb_to_rec2020(transform(f.camera_to_srgb, cam));
 }
+struct NoiseSample {
+    unsigned iso;
+    std::array<float, 3> a, b;
+};
+struct NoiseCamera {
+    std::string_view model, maker, display;
+    size_t start, count;
+};
+#include "noise_profiles.inc"
 struct Profile {
-    double iso;
     std::array<double, 3> a, b;
+    std::string camera;
 };
-constexpr Profile sonyProfiles[] = {
-#include "sony_7cm2_noise.inc"
-};
+std::string cameraKey(std::string_view text) {
+    std::string key;
+    for (char c : text) {
+        if (c >= 'a' && c <= 'z')
+            c = char(c - 'a' + 'A');
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+            key += c;
+    }
+    return key;
+}
+const NoiseCamera *findCamera(std::string_view model, std::string_view maker) {
+    auto it = std::lower_bound(std::begin(noiseCameras), std::end(noiseCameras), model,
+                               [](const auto &c, auto key) { return c.model < key; });
+    if (it == std::end(noiseCameras) || it->model != model)
+        return nullptr;
+    // The generated keys are unique. Accept missing maker metadata, never a conflicting make.
+    if (!maker.empty() && maker != it->maker && !(maker == "RICOH" && it->maker == "PENTAX"))
+        return nullptr;
+    return it;
+}
 std::optional<Profile> profileFor(const RawFrame &f) {
-    const auto iso = f.metadata.value("iso", 0.);
-    if (f.metadata.value("camera_model", std::string()) != "ILCE-7CM2" || iso < sonyProfiles[0].iso ||
-        iso > std::end(sonyProfiles)[-1].iso)
+    const double iso = f.metadata.value("iso", 0.);
+    if (!std::isfinite(iso) || iso <= 0)
         return {};
-    auto hi = std::lower_bound(std::begin(sonyProfiles), std::end(sonyProfiles), iso,
-                               [](const Profile &p, double value) { return p.iso < value; });
-    if (hi == std::end(sonyProfiles))
+    auto maker = cameraKey(f.metadata.value("camera_make", std::string{}));
+    const auto model = cameraKey(f.metadata.value("camera_model", std::string{}));
+    if (maker == "NIKONCORPORATION") maker = "NIKON";
+    if (maker == "OLYMPUSIMAGINGCORP" || maker == "OLYMPUSCORPORATION") maker = "OLYMPUS";
+    if (maker == "OMDIGITAL" || maker == "OMDIGITALSOLUTIONS") maker = "OMSYSTEM";
+    if (maker == "RICOHIMAGINGCOMPANYLTD") maker = "RICOH";
+    if (maker == "PENTAXRICOHIMAGING") maker = "PENTAX";
+    const auto *camera = findCamera(model, maker);
+    if (!camera && !maker.empty() && model.starts_with(maker))
+        camera = findCamera(std::string_view(model).substr(maker.size()), maker);
+    if (!camera && maker == "RICOH" && model.starts_with("PENTAX"))
+        camera = findCamera(std::string_view(model).substr(6), maker);
+    if (!camera)
         return {};
-    if (hi == std::begin(sonyProfiles) || hi->iso == iso)
-        return *hi;
-    const auto &lo = hi[-1];
-    const double t = std::log(iso / lo.iso) / std::log(hi->iso / lo.iso);
-    Profile out{iso};
+    const auto first = noiseSamples + camera->start, end = first + camera->count;
+    if (iso < first->iso || iso > end[-1].iso)
+        return {};
+    const auto hi = std::lower_bound(first, end, iso, [](const auto &p, double value) { return p.iso < value; });
+    const auto lo = hi->iso == iso ? hi : hi - 1;
+    const double t = lo == hi ? 0 : std::log(iso / lo->iso) / std::log(double(hi->iso) / lo->iso);
+    Profile out{{}, {}, std::string(camera->display)};
     for (int c = 0; c < 3; ++c) {
-        out.a[c] = std::lerp(lo.a[c], hi->a[c], t);
-        out.b[c] = std::lerp(lo.b[c], hi->b[c], t);
+        out.a[c] = std::lerp(double(lo->a[c]), double(hi->a[c]), t);
+        out.b[c] = std::lerp(double(lo->b[c]), double(hi->b[c]), t);
     }
     return out;
 }
@@ -199,9 +237,9 @@ void measureNoise(const RawFrame &frame, const std::vector<Site> &sites, int sid
         const auto [lo, hi] = std::minmax_element(match.begin(), match.end());
         if (*lo >= .5 && *hi <= 2.) {
             result.used_sigma = .75 * result.measured_sigma + .25 * quantile(prior, .5);
-            result.noise_source = "Sony A7C II ISO profile + measured Bayer residuals";
+            result.noise_source = prof->camera + " ISO profile + measured Bayer residuals";
         } else
-            result.noise_source = "Measured Bayer residuals (Sony profile disagreed)";
+            result.noise_source = "Measured Bayer residuals (" + prof->camera + " profile disagreed)";
     }
 }
 

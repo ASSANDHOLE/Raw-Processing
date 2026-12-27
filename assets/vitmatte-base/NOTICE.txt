@@ -8,4 +8,6 @@ alpha.onnx is a fixed-size inference graph exported from the Hugging Face
 Transformers implementation with equivalent relative-position matrix
 multiplications. Parameter data is referenced in the original checkpoint.
 alpha-fp16.onnx is a modified half-precision graph for Apple silicon.
+alpha-fp16-dml.onnx additionally uses float32 for the position table resize
+on Windows DirectML. See scripts/export-vitmatte-dml.py.
 The app can convert the same checkpoint locally using fp16-ranges.inc.

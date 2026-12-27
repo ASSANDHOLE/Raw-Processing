@@ -26,6 +26,12 @@ The following table records the original Windows dependency selection and shared
 | libffi / PCRE2 / zlib | 3.7.1 / 10.47 port 1 / 1.3.2 port 1 | MIT / BSD family / zlib notices. GLib runtime dependencies |
 | dirent | 1.26 | MIT. GLib Windows build dependency |
 
+## Offline camera noise estimates
+
+Auto Estimate checks [darktable measurements](../src/noise_profiles.inc) against noise measured in the current Bayer RAW. The table includes 7,783 ISO samples for 430 camera models. The editor requires a matching model, a compatible make and an ISO in the calibrated range. It interpolates between neighboring samples in log ISO. Only when all four Bayer phases agree with the prediction does the profile contribute 25% to the estimate. Unknown cameras, conflicting measurements and out-of-range ISO values keep the measured result.
+
+Refresh the table deliberately using the [pinned JSON](https://github.com/darktable-org/darktable/blob/b06f8befdeab32bb9c818df7ef8edb5a69f4c4a4/data/noiseprofiles.json) and `python3 tools/generate_noise_profiles.py noiseprofiles.json`. The generator verifies the source digest, skips flagged or unusable samples, and merges duplicate ISO entries by channel median. Camera support for loading files and the Bayer-only Auto Estimate tool are separate.
+
 ## Additional codecs and metadata
 
 The Windows HEIC build uses libheif 1.23.1, x265 4.2 and libde265 1.1.1. The Apple silicon script builds libheif 1.23.7 and x265 4.2 with the chroma-offset patch. Both link Exiv2 0.28.9 for EXIF, XMP and IPTC metadata. The Mac SDK specifications list exact package versions and hashes for other libraries, including Qt 6.10.2.

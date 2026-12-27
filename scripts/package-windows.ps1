@@ -74,11 +74,14 @@ try {
     }
     # Graph and attribution only. The separately verified weights are opt-in.
     $matte = New-Item -ItemType Directory -Path "$stage/models/vitmatte-base"
-    foreach ($file in 'alpha.onnx','NOTICE.txt') {
+    foreach ($file in 'alpha.onnx','alpha-fp16-dml.onnx','NOTICE.txt') {
         Copy-Item -LiteralPath "$installed/models/vitmatte-base/$file" -Destination $matte.FullName
     }
     if ((Get-FileHash -LiteralPath "$($matte.FullName)/alpha.onnx").Hash -ne 'e12032c4b25c5378a42b71fe30b9d783d5e4bfd733b3f898af731693b2a4e6e6') {
         throw 'ViTMatte graph checksum mismatch'
+    }
+    if ((Get-FileHash -LiteralPath "$($matte.FullName)/alpha-fp16-dml.onnx").Hash -ne '59ab9c160fc6ed8810eb6ffc7af501af1f53cd7b658bec61f2424104562e8212') {
+        throw 'ViTMatte FP16 graph checksum mismatch'
     }
     # The project icon already contains PNG frames. Package these losslessly
     # in ICO format so the Windows package needs no separate artwork or tools.

@@ -110,7 +110,7 @@ class Viewport : public QWidget {
     bool handleCropKey(QKeyEvent *event, bool shortcut) {
         return crop_->key(event, shortcut);
     }
-    void setMasks(std::vector<CanvasMask> masks, int group, int selected, bool enabled, bool fill);
+    void setMasks(std::vector<CanvasMask> masks, int group, int selected, bool enabled, bool fill, MaskPreview preview = {});
     void setMaskTool(const QString &kind, float radius = 48, float softness = 50);
     void setRepairColor(QColor color) { repair_color_ = color; }
     void setOverlaysVisible(bool visible);
@@ -129,6 +129,7 @@ class Viewport : public QWidget {
     int draftMaskPoints() const {
         return masks_->draftPoints();
     }
+    std::optional<float> maskStrengthAt(const QPointF &point) const { return masks_->strengthAt(point); }
     QPointF imageAt(const QPointF &widgetPoint) const;
     QPointF widgetAt(const QPointF &imagePoint) const;
     Size imageSize() const {

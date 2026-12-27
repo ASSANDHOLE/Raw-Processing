@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Raw Processing contributors
 #include "model_store.hpp"
 #include "vitmatte_precision.hpp"
+#include <QCoreApplication>
 #include <QDesktopServices>
+#include <QSettings>
+#include <QThreadPool>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -36,6 +39,41 @@ ModelDownload vitmatte_model_download() {
                  "bf486d01a7d9e3dbcc8400f7942835caf0eaf76e/pytorch_model.bin"),
             "b2521bcc4b719fb24611c39605b6642162fd7502e69b3cc846506ca921757b41", 386836309};
 }
+QString vitmatte_directory() {
+    auto path = qEnvironmentVariable("RAWDEV_VITMATTE_DIRECTORY");
+    if (path.isEmpty())
+        path = QSettings().value("segmentation/vitmatteDirectory").toString();
+    if (!path.isEmpty())
+        return path;
+    const auto package = vitmatte_model_download();
+    const QDir portable(QCoreApplication::applicationDirPath() + "/models/" + package.id);
+    if (portable.exists(package.filename) || portable.exists(vitmatte_fp16().filename))
+        return portable.path();
+    return ModelStore::defaultDirectory(package.id);
+}
+
+namespace {
+// Avoid competing with full-resolution renders or hashing two large files simultaneously.
+class VerificationPool final : public QThreadPool {
+  public:
+    VerificationPool() {
+        setMaxThreadCount(1);
+        setThreadPriority(QThread::LowPriority);
+    }
+};
+}
+
+ModelStore::Stamp ModelStore::stamp() const {
+    const QFileInfo f(weightsPath());
+    return {f.absoluteFilePath(), f.size(), f.lastModified(), f.metadataChangeTime(), f.birthTime()};
+}
+bool ModelStore::verified() const {
+    return state_ == State::Ready && checked_.size > 0 && checked_ == stamp();
+}
+void ModelStore::verifyIfNeeded() {
+    if (!busy() && !verified())
+        verify();
+}
 QString ModelStore::defaultDirectory(const QString &id) {
     return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
         .filePath("RawProcessing/models/" + id);
@@ -50,6 +88,14 @@ ModelStore::ModelStore(QString directory, ModelDownload package, QObject *parent
             status(State::Cancelled, converting ? "Conversion cancelled. FP32 is still available." : "Verification cancelled.");
             return;
         }
+        if (error.isEmpty()) {
+            if (converting)
+                checked_ = stamp();
+            else if (checked_ != stamp()) {
+                status(State::Error, tr("Model changed during verification. Verify the file again."));
+                return;
+            }
+        }
         status(error.isEmpty() ? State::Ready : State::Error,
                error.isEmpty() ? "Installed and verified. Ready for offline use." : error);
     });
@@ -58,7 +104,6 @@ ModelStore::~ModelStore() {
     cancel();
     verification_.waitForFinished();
 }
-#ifdef Q_OS_MACOS
 bool ModelStore::supportsHalfPrecision() const {
     const auto model = vitmatte_model_download();
     return package_.id == model.id && package_.sha256 == model.sha256 && package_.filename == model.filename;
@@ -79,12 +124,9 @@ void ModelStore::convertToHalf() {
         return convert_vitmatte(directory, *stop);
     }));
 }
-#endif
 QString ModelStore::weightsPath() const {
-#ifdef Q_OS_MACOS
     if (halfPrecision())
         return QDir(directory_).filePath(vitmatte_fp16().filename);
-#endif
     return QDir(directory_).filePath(package_.filename);
 }
 void ModelStore::status(State state, QString message) {
@@ -110,14 +152,14 @@ void ModelStore::verify() {
     }
     cancelled_ = std::make_shared<std::atomic_bool>(false);
     const auto stop = cancelled_;
-    const auto path = weightsPath();
+    checked_ = stamp();
+    const auto path = checked_.path;
     auto package = package_;
-#ifdef Q_OS_MACOS
-    if (halfPrecision())
+    if (supportsHalfPrecision() && QFileInfo(path).fileName() == vitmatte_fp16().filename)
         package = vitmatte_fp16();
-#endif
     status(State::Verifying, "Verifying local model…");
-    verification_.setFuture(QtConcurrent::run([stop, path, package] {
+    static VerificationPool pool;
+    verification_.setFuture(QtConcurrent::run(static_cast<QThreadPool *>(&pool), [stop, path, package] {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly))
             return "Cannot read model: " + file.errorString();
@@ -216,20 +258,17 @@ void ModelStore::finishDownload() {
         fail("Downloaded model did not pass verification. Nothing was installed. Please retry.");
         return;
     }
-#ifdef Q_OS_MACOS
     const bool restoring = halfPrecision();
-#endif
     if (!output_->commit()) {
         fail("Cannot finish installation: " + output_->errorString());
         return;
     }
     output_.reset();
     QString message = "Installed and verified. Ready for offline use.";
-#ifdef Q_OS_MACOS
     if (restoring && !remove_verified_fp16(directory_))
         message = "FP32 is ready. The previous file could not be verified or removed and was left in place.";
-#endif
     lock_.reset();
+    checked_ = stamp();
     status(State::Ready, message);
 }
 void ModelStore::fail(const QString &message) {
@@ -335,7 +374,6 @@ ModelDialog::ModelDialog(ModelStore *store, QWidget *parent) : QDialog(parent), 
     more->setPopupMode(QToolButton::InstantPopup);
     row->addWidget(more);
     row->addStretch();
-#ifdef Q_OS_MACOS
     if (store_->supportsHalfPrecision()) {
         auto *retryLocal = new QPushButton(tr("Verify local model"), this);
         retryLocal->setObjectName("verifyLocalVitMatte");
@@ -343,7 +381,6 @@ ModelDialog::ModelDialog(ModelStore *store, QWidget *parent) : QDialog(parent), 
         row->addWidget(retryLocal);
         connect(retryLocal, &QPushButton::clicked, store_, &ModelStore::verify);
     }
-#endif
     cancel_ = new QPushButton("Cancel download", this);
     cancel_->setObjectName("modelCancel");
     row->addWidget(cancel_);
@@ -368,7 +405,6 @@ ModelDialog::ModelDialog(ModelStore *store, QWidget *parent) : QDialog(parent), 
             return;
         store_->download(exists);
     });
-#ifdef Q_OS_MACOS
     if (store_->supportsHalfPrecision()) {
         precision_ = new QPushButton(this);
         precision_->setObjectName("vitMattePrecision");
@@ -379,7 +415,7 @@ ModelDialog::ModelDialog(ModelStore *store, QWidget *parent) : QDialog(parent), 
             QMessageBox confirm(QMessageBox::Question,
                 half ? tr("Download FP32?") : tr("Convert to FP16?"),
                 half ? tr("Download and verify the original 386.8 MB model, then remove the FP16 copy?")
-                     : tr("Create a 193.4 MB FP16 model on this Mac and remove the original after verification?"),
+                     : tr("Create a 193.4 MB FP16 model on this computer and remove the original after verification?"),
                 QMessageBox::Cancel, this);
             confirm.setTextFormat(Qt::PlainText);
             const auto note = half ? tr("If the download fails, FP16 will stay available.")
@@ -397,7 +433,6 @@ ModelDialog::ModelDialog(ModelStore *store, QWidget *parent) : QDialog(parent), 
                 store_->convertToHalf();
         });
     }
-#endif
     use_ = new QPushButton("Use model", this);
     use_->setObjectName("modelUse");
     row->addWidget(use_);
@@ -407,7 +442,7 @@ ModelDialog::ModelDialog(ModelStore *store, QWidget *parent) : QDialog(parent), 
     });
     connect(store_, &ModelStore::changed, this, &ModelDialog::refresh);
     refresh();
-    store_->verify();
+    store_->verifyIfNeeded();
 }
 void ModelDialog::refresh() {
     const auto state = store_->state();
@@ -420,7 +455,6 @@ void ModelDialog::refresh() {
         ? tr("The model runs offline. Your photographs stay on this device.")
         : tr("Download %1 MB for %2. Your photographs stay on this device. The model works offline.")
               .arg(store_->package().bytes / 1e6, 0, 'f', 1).arg(purpose));
-#ifdef Q_OS_MACOS
     if (precision_) {
         const bool local = QFileInfo::exists(store_->weightsPath());
         findChild<QPushButton *>("verifyLocalVitMatte")->setVisible(local && !ready && !busy);
@@ -442,6 +476,7 @@ void ModelDialog::refresh() {
             findChild<QLabel *>("modelDescription")->setText(tr("Converting locally. Your photos and saved masks stay unchanged."));
         }
     }
+#ifdef Q_OS_MACOS
     if (state == ModelStore::State::Missing && store_->package().id == vitmatte_model_download().id) {
         auto *description = findChild<QLabel *>("modelDescription");
         description->setText(description->text() +

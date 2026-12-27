@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RawProcessing VERSION 1.3.5 LANGUAGES C CXX)
+project(RawProcessing VERSION 1.3.6 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -89,11 +89,11 @@ if(RAWDEV_BUILD_GUI)
         src/gui/project_codec.cpp src/gui/project_codec.hpp
         src/gui/model_store.cpp src/gui/model_store.hpp
         src/gui/sam_engine.cpp src/gui/sam_engine.hpp
-        src/gui/vitmatte.cpp src/gui/vitmatte.hpp
+        src/gui/vitmatte.cpp src/gui/vitmatte.hpp src/gui/vitmatte_precision.cpp
         src/gui/segmentation_dialog.cpp src/gui/segmentation_dialog.hpp)
     target_include_directories(rawdev_desktop PUBLIC src/gui)
     target_include_directories(rawdev_desktop SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
-    target_link_libraries(rawdev_desktop PRIVATE rawdev_zlib ${OpenCV_LIBS})
+    target_link_libraries(rawdev_desktop PRIVATE Imath::Imath rawdev_zlib ${OpenCV_LIBS})
     target_link_libraries(rawdev_desktop PUBLIC rawdev_engine Qt6::Widgets Qt6::Concurrent Qt6::Network)
     include(cmake/ExportDependencies.cmake)
     include("${desktop_backend}")
@@ -171,9 +171,8 @@ if(RAWDEV_BUILD_GUI)
     endif()
     if(BUILD_TESTING)
         qt_add_executable(rawdev_model_tests tests/model_tests.cpp src/gui/workspace_style.cpp ${rawdev_native_appearance} src/gui/model_store.cpp src/gui/model_store.hpp)
-        if(APPLE)
-            target_sources(rawdev_model_tests PRIVATE src/platform/macos/vitmatte_precision.cpp)
-        endif()
+        target_sources(rawdev_model_tests PRIVATE src/gui/vitmatte_precision.cpp)
+        target_link_libraries(rawdev_model_tests PRIVATE Imath::Imath)
         target_include_directories(rawdev_model_tests PRIVATE src/gui)
         target_link_libraries(rawdev_model_tests PRIVATE Qt6::Widgets Qt6::Network Qt6::Concurrent Qt6::Test)
         target_compile_definitions(rawdev_model_tests PRIVATE RAWDEV_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -185,7 +184,7 @@ if(RAWDEV_BUILD_GUI)
             add_custom_command(TARGET rawdev_model_tests POST_BUILD
                 COMMAND "${qt_bin}/windeployqt.exe" --release --no-translations --no-opengl-sw --no-compiler-runtime "$<TARGET_FILE:rawdev_model_tests>")
         endif()
-        add_test(NAME model_installer COMMAND rawdev_model_tests installer -o "${CMAKE_BINARY_DIR}/model-installer.log,txt")
+        add_test(NAME model_installer COMMAND rawdev_model_tests installer background_verification -o "${CMAKE_BINARY_DIR}/model-installer.log,txt")
         if(WIN32)
             set(rawdev_model_platform windows)
         elseif(APPLE)
@@ -215,7 +214,7 @@ if(RAWDEV_BUILD_GUI)
         set(rawdev_workflow_cases "")
         if(NOT RAWDEV_TEST_WITH_PHOTOS)
             set(rawdev_workflow_cases numeric_commit edge_commit_on_close edge_controls
-                ellipse_coverage_and_storage ellipse_interaction mask_drawing brush_duplicate_delete
+                ellipse_coverage_and_storage ellipse_interaction gradient_strength_preview mask_drawing brush_duplicate_delete
                 compact_project_storage gpu_processing crop_interaction curve_interaction
                 precise_curve_interaction repair_overlay_geometry matte_consent_on_repair)
         endif()

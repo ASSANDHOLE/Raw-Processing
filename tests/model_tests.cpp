@@ -1,9 +1,9 @@
 #include "model_store.hpp"
 #ifdef Q_OS_MACOS
 #include "arw_handler.hpp"
+#endif
 #include "vitmatte_precision.hpp"
 #include <QMessageBox>
-#endif
 #include "theme.hpp"
 #include <QApplication>
 #include <QCryptographicHash>
@@ -164,6 +164,38 @@ class ModelTests : public QObject {
         QVERIFY(!canSetArwDefault(id, "/tmp/Raw Processing.app", home));
         QVERIFY(!canSetArwDefault(id, "/Applications/Raw Processing Lab.app", home));
     }
+#endif
+    void background_verification() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QByteArray good = "test weights";
+        ModelDownload model{"Fixture", "test", "weights.bin", {},
+            QCryptographicHash::hash(good, QCryptographicHash::Sha256).toHex(), good.size()};
+        ModelStore store(tmp.path(), model);
+        store.verifyIfNeeded();
+        QCOMPARE(store.state(), ModelStore::State::Missing);
+        QFile file(store.weightsPath());
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(good), good.size());
+        file.close();
+        QSignalSpy changes(&store, &ModelStore::changed);
+        store.verifyIfNeeded();
+        store.verifyIfNeeded();
+        QTRY_VERIFY_WITH_TIMEOUT(store.verified(), 5000);
+        QCOMPARE(changes.count(), 2);
+        ModelDialog d(&store);
+        store.verifyIfNeeded();
+        QCOMPARE(changes.count(), 2);
+        QVERIFY(file.open(QIODevice::Append));
+        QCOMPARE(file.write("!"), 1);
+        file.close();
+        QVERIFY(!store.verified());
+        store.verifyIfNeeded();
+        QTRY_COMPARE_WITH_TIMEOUT(store.state(), ModelStore::State::Error, 5000);
+        QVERIFY(file.remove());
+        store.verifyIfNeeded();
+        QCOMPARE(store.state(), ModelStore::State::Missing);
+    }
     void vitmatte_precision() {
         const auto test = qEnvironmentVariable("RAWDEV_TEST_FP32_FILE");
         if (test.isEmpty())
@@ -261,7 +293,6 @@ class ModelTests : public QObject {
         store.verify();
         QTRY_COMPARE_WITH_TIMEOUT(store.state(), ModelStore::State::Ready, 10000);
     }
-#endif
     void vitmatte_first_install() {
         if (!qEnvironmentVariableIsSet("RAWDEV_TEST_VITMATTE_DOWNLOAD"))
             QSKIP("Opt-in official ViTMatte download to temporary test storage");

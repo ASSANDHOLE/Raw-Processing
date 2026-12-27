@@ -125,6 +125,26 @@ void estimate_tests() {
     require(matched.noise_source.find("profile +") != std::string::npos && matched.profile_ratio > .8 &&
                 matched.profile_ratio < 1.2,
             "Camera profile failed sensor-white normalization / phase agreement");
+    auto nikon = frame;
+    nikon.metadata["camera_model"] = "NIKON Z 6";
+    nikon.metadata["camera_make"] = "NIKON CORPORATION";
+    nikon.metadata["iso"] = 1900;
+    const auto interpolated = estimate_raw(nikon, initial, locks);
+    require(interpolated.noise_source.find("Nikon Z 6 ISO profile +") != std::string::npos &&
+                interpolated.used_sigma != interpolated.measured_sigma, "Nikon profile interpolation failed");
+    nikon.metadata["camera_make"] = "Canon";
+    require(estimate_raw(nikon, initial, locks).profile_ratio == 0, "Mismatched maker accepted");
+    nikon.metadata["camera_model"] = "Canon EOS 5D Mark IV";
+    require(estimate_raw(nikon, initial, locks).noise_source.find("Canon EOS 5D Mark IV") != std::string::npos,
+            "Canon maker prefix lookup failed");
+    nikon.metadata["iso"] = 999999;
+    require(estimate_raw(nikon, initial, locks).profile_ratio == 0, "Extrapolated a camera profile");
+    auto om = frame;
+    om.metadata["camera_make"] = "OM Digital";
+    om.metadata["camera_model"] = "OM-1";
+    om.metadata["iso"] = 200;
+    require(estimate_raw(om, initial, locks).noise_source.find("OM System OM-1") != std::string::npos,
+            "LibRaw OM Digital maker alias was missed");
     auto wrong = frame;
     for (int y = 0; y < wrong.height; ++y)
         for (int x = 0; x < wrong.width; ++x) {

@@ -110,7 +110,9 @@ class MainWindow : public QMainWindow {
     QDoubleSpinBox *chroma_scale_{};
     AdjustmentPanel *adjustments_{};
     MaskPanel *masks_panel_{};
-    ModelStore *model_store_{};
+    QAction *mask_strength_action_{};
+    ModelStore *model_store_{}, *matte_store_{};
+    QMetaObject::Connection selection_check_;
     QPointer<ModelDialog> model_dialog_;
     QPointer<SegmentationDialog> segmentation_dialog_;
     QAction *select_object_{};

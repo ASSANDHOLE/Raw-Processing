@@ -34,6 +34,8 @@ class MaskPanel : public QWidget {
         return shape_;
     }
     bool fill() const;
+    bool monochromePreview() const;
+    void togglePreview();
     void setBrightnessPicking(bool active);
     void applyPickedBrightness(float ev);
     float brushRadius() const;
@@ -65,7 +67,8 @@ class MaskPanel : public QWidget {
     unsigned target_revision_{};
     bool syncing_{}, ready_{};
     QTreeWidget *tree_{};
-    QComboBox *operation_{};
+    QComboBox *operation_{}, *gradient_curve_{}, *preview_style_{};
+    QDoubleSpinBox *midpoint_{}, *mask_strength_{};
     QDoubleSpinBox *feather_{}, *rotation_{}, *radius_{}, *strength_{}, *exposure_{}, *contrast_{}, *saturation_{},
         *vibrance_{};
     QDoubleSpinBox *low_{}, *high_{}, *softness_{}, *hue_{}, *width_{};

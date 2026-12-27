@@ -45,7 +45,10 @@ float shape_weight(uint index,float2 p) {
         }
     } else if(type==4) {
         float2 v=b-a;
-        w=mask_smooth(dot(p-a,v)/max(dot(v,v),1e-12));
+        float t=saturate(dot(p-a,v)/max(dot(v,v),1e-12));
+        float mid=mask_points[start].z;
+        if(mid!=.5) t=t*(1-mid)/(t*(1-mid)+(1-t)*mid);
+        w=mask_points[start].w!=0?t:mask_smooth(t);
     } else {
         if(type==0) d=min(min(p.x-min(a.x,b.x),max(a.x,b.x)-p.x),min(p.y-min(a.y,b.y),max(a.y,b.y)-p.y));
         else if(type==1) {

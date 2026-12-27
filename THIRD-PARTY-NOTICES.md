@@ -6,7 +6,7 @@ Raw Processing combines original editor code with separately licensed source, da
 
 | Paths | Origin and terms |
 | --- | --- |
-| [sony_7cm2_noise.inc](src/sony_7cm2_noise.inc) | ILCE-7CM2 measurements contributed by tom to [darktable](https://github.com/darktable-org/darktable/blob/b06f8befdeab32bb9c818df7ef8edb5a69f4c4a4/data/noiseprofiles.json), GPL-3.0-or-later. Included by the automatic estimator. |
+| [noise_profiles.inc](src/noise_profiles.inc) | ISO measurements by [darktable contributors](https://github.com/darktable-org/darktable/blob/b06f8befdeab32bb9c818df7ef8edb5a69f4c4a4/data/noiseprofiles.json), GPL-3.0-or-later. The [generator](tools/generate_noise_profiles.py) retains contributor credits, filters unsupported samples and merges repeated ISO values. |
 | [classical_demosaic.cpp](src/classical_demosaic.cpp) and [reference generator](tools/generate_classical_reference.py) | Menon and Malvar–He–Cutler implementation and numerical reference based on Colour Demosaicing v0.2.6. Retain the [BSD-3-Clause notice](licenses/colour-demosaicing.txt). The pixel-shift pipeline also calls this code. |
 | [temperature_table.hpp](src/temperature_table.hpp) | Robertson table from LittleCMS 2.19.1 by Marti Maria Saguer. The source header contains the original [MIT notice](licenses/LittleCMS-MIT.txt). |
 | [embedded_lens.cpp](src/embedded_lens.cpp) and [embedded_lens.hpp](include/rawdev/embedded_lens.hpp) | Derived from the Lens Correction OFX metadata reader. The source identifies its provenance. No Adobe LCP profiles are included. |

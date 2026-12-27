@@ -116,6 +116,9 @@ void validate_mask(const MaskShape &s, int w, int h) {
     const bool polygon = s.kind == "polygon", brush = s.kind == "brush", raster = s.kind == "raster";
     if (s.kind != "rectangle" && s.kind != "ellipse" && s.kind != "linear" && !polygon && !brush && !raster)
         throw std::invalid_argument("Unknown mask shape");
+    if (!range(s.gradient_midpoint, .05f, .95f) ||
+        (s.kind != "linear" && (s.gradient_midpoint != .5f || s.gradient_linear)))
+        throw std::invalid_argument("Invalid gradient settings");
     if (!range(s.rotation, -180, 180) || (s.rotation != 0 && s.kind != "ellipse"))
         throw std::invalid_argument("Invalid ellipse rotation");
     if (s.operation != "add" && s.operation != "subtract" && s.operation != "intersect")
@@ -233,7 +236,13 @@ float mask_weight(const MaskShape &s, float x, float y) {
         weight = raster_weight(s.raster, (x - a.x) / (b.x - a.x), (y - a.y) / (b.y - a.y));
     } else if (s.kind == "linear") {
         const float dx = b.x - a.x, dy = b.y - a.y;
-        weight = smooth(((x - a.x) * dx + (y - a.y) * dy) / std::max(dx * dx + dy * dy, 1e-12f));
+        float t = std::clamp(((x - a.x) * dx + (y - a.y) * dy) /
+                             std::max(dx * dx + dy * dy, 1e-12f), 0.f, 1.f);
+        // A rational bias keeps the slope continuous across the midpoint.
+        const float mid = s.gradient_midpoint;
+        if (mid != .5f)
+            t = t * (1 - mid) / (t * (1 - mid) + (1 - t) * mid);
+        weight = s.gradient_linear ? t : smooth(t);
     } else {
         if (s.kind == "rectangle")
             d = std::min({x - std::min(a.x, b.x), std::max(a.x, b.x) - x, y - std::min(a.y, b.y),

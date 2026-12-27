@@ -466,6 +466,10 @@ struct GpuProcessor::Impl {
                            : shape.feathering.curve == "hold"  ? 2.f
                            : shape.feathering.curve == "taper" ? 3.f
                                                                : 0.f;
+            if (shape.kind == "linear") {
+                m.points[point][2] = shape.gradient_midpoint;
+                m.points[point][3] = float(shape.gradient_linear);
+            }
             if (shape.kind == "ellipse") {
                 const auto axis = ellipse_axis(shape.rotation);
                 m.points[point][2] = axis.x;

@@ -16,10 +16,14 @@ struct CanvasMask {
     MaskShape shape;
     bool visible{true};
 };
+struct MaskPreview {
+    float strength{1};
+    bool invert{}, whole{}, monochrome{};
+};
 class MaskOverlay {
   public:
     explicit MaskOverlay(Viewport &view) : view_(view) {}
-    void set(std::vector<CanvasMask> shapes, int group, int selected, bool enabled, bool fill);
+    void set(std::vector<CanvasMask> shapes, int group, int selected, bool enabled, bool fill, MaskPreview preview = {});
     void tool(const QString &kind, float radius = 48, float softness = 50);
     void geometry(std::shared_ptr<MaskGeometry> value) {
         if (geometry_ != value)
@@ -32,6 +36,7 @@ class MaskOverlay {
     bool key(QKeyEvent *event, bool shortcut = false);
     void paint(QPainter &painter);
     bool hasOverlay() const;
+    std::optional<float> strengthAt(QPointF widgetPoint) const;
     bool staticGuides() const { return !down_ && tool_.isEmpty() && draft_.points.empty(); }
     void clear();
     void pauseInteraction();
@@ -58,6 +63,15 @@ class MaskOverlay {
     Outline &outline(const CanvasMask &mask) const;
     int group_{}, selected_{};
     bool enabled_{}, fill_{}, down_{};
+    MaskPreview preview_;
+    struct SampleShape {
+        const MaskShape *shape;
+        bool current;
+    };
+    std::vector<SampleShape> previewShapes(const MaskShape *draft) const;
+    float sample(std::span<const SampleShape> shapes, QPointF imagePoint, bool single) const;
+    void paintStrength(QPainter &, const MaskShape *draft = nullptr) const;
+    void gradientGuides(QPainter &, const MaskShape &, float strength) const;
     QString tool_;
     float radius_{48}, softness_{50};
     std::shared_ptr<MaskGeometry> geometry_;

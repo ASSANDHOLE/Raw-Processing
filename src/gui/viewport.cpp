@@ -951,8 +951,8 @@ bool Viewport::event(QEvent *event) {
         return true;
     return QWidget::event(event);
 }
-void Viewport::setMasks(std::vector<CanvasMask> shapes, int group, int selected, bool enabled, bool fill) {
-    masks_->set(std::move(shapes), group, selected, enabled, fill);
+void Viewport::setMasks(std::vector<CanvasMask> shapes, int group, int selected, bool enabled, bool fill, MaskPreview preview) {
+    masks_->set(std::move(shapes), group, selected, enabled, fill, preview);
 }
 void Viewport::setOverlaysVisible(bool visible) {
     if (overlays_visible_ == visible)

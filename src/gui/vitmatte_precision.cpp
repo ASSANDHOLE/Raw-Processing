@@ -7,7 +7,13 @@
 #include <QTemporaryFile>
 #include <array>
 #include <cstring>
+#include <Imath/half.h>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <io.h>
+#else
 #include <sys/stat.h>
+#endif
 
 namespace rawdev::gui {
 ModelDownload vitmatte_fp16() {
@@ -19,9 +25,9 @@ struct Range {
     qint64 source, destination, count;
 };
 constexpr Range ranges[] = {
-#include "../../../assets/vitmatte-base/fp16-ranges.inc"
+#include "../../assets/vitmatte-base/fp16-ranges.inc"
 };
-static_assert(std::size(ranges) == 250 && sizeof(__fp16) == 2 && sizeof(float) == 4);
+static_assert(std::size(ranges) == 250 && sizeof(imath_half_bits_t) == 2 && sizeof(float) == 4);
 
 bool verified(QFile &file, const ModelDownload &model, const std::atomic_bool &stop) {
     if (!file.isOpen() || file.size() != model.bytes || !file.seek(0))
@@ -35,20 +41,48 @@ bool verified(QFile &file, const ModelDownload &model, const std::atomic_bool &s
     }
     return !stop && hash.result().toHex() == model.sha256;
 }
-bool unchanged(QFile &file, const struct stat &original) {
+#ifdef Q_OS_WIN
+using FileId = BY_HANDLE_FILE_INFORMATION;
+bool identify(QFile &file, FileId &info) {
+    const auto handle = _get_osfhandle(file.handle());
+    return handle != -1 && GetFileInformationByHandle(reinterpret_cast<HANDLE>(handle), &info);
+}
+bool unchanged(QFile &file, const FileId &original) {
+    // Compare the open handle to the current directory entry. Do not follow
+    // a replacement junction or symlink when retiring a verified checkpoint.
+    const auto path = QDir::toNativeSeparators(file.fileName()).toStdWString();
+    HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    FileId now{};
+    const bool ok = GetFileInformationByHandle(handle, &now);
+    CloseHandle(handle);
+    return ok && !(now.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+           now.dwVolumeSerialNumber == original.dwVolumeSerialNumber &&
+           now.nFileIndexHigh == original.nFileIndexHigh && now.nFileIndexLow == original.nFileIndexLow &&
+           now.nFileSizeHigh == original.nFileSizeHigh && now.nFileSizeLow == original.nFileSizeLow &&
+           CompareFileTime(&now.ftLastWriteTime, &original.ftLastWriteTime) == 0;
+}
+#else
+using FileId = struct stat;
+bool identify(QFile &file, FileId &info) { return fstat(file.handle(), &info) == 0; }
+bool unchanged(QFile &file, const FileId &original) {
     struct stat current{};
     return lstat(QFile::encodeName(file.fileName()).constData(), &current) == 0 &&
            S_ISREG(current.st_mode) && original.st_dev == current.st_dev && original.st_ino == current.st_ino &&
            original.st_size == current.st_size && original.st_mtimespec.tv_sec == current.st_mtimespec.tv_sec &&
            original.st_mtimespec.tv_nsec == current.st_mtimespec.tv_nsec;
 }
+#endif
 }
 
 bool remove_verified_fp16(const QString &directory) {
     const auto model = vitmatte_fp16();
     QFile file(QDir(directory).filePath(model.filename));
-    struct stat before{};
-    return file.open(QIODevice::ReadOnly) && !fstat(file.handle(), &before) &&
+    FileId before{};
+    return file.open(QIODevice::ReadOnly) && identify(file, before) &&
            verified(file, model, false) && unchanged(file, before) && file.remove();
 }
 
@@ -59,8 +93,8 @@ QString convert_vitmatte(const QString &directory, const std::atomic_bool &stop)
         return "Another editor is installing this model. Try again after it finishes.";
     const auto full = vitmatte_model_download(), half = vitmatte_fp16();
     QFile source(dir.filePath(full.filename));
-    struct stat before{};
-    if (!source.open(QIODevice::ReadOnly) || fstat(source.handle(), &before) ||
+    FileId before{};
+    if (!source.open(QIODevice::ReadOnly) || !identify(source, before) ||
         !unchanged(source, before) || !verified(source, full, stop))
         return "Conversion requires the verified original FP32 file in this folder. Check for links or replaced files.";
 
@@ -71,10 +105,10 @@ QString convert_vitmatte(const QString &directory, const std::atomic_bool &stop)
         QTemporaryFile output(dir.filePath(".vitmatte-XXXXXX"));
         if (!output.open() || !output.resize(half.bytes))
             return "Cannot create the 193.4 MB FP16 file. Check available space and folder permissions.";
-        const auto *data = source.map(0, source.size());
+        auto *data = source.map(0, source.size());
         if (!data)
             return "Could not read the FP32 weights.";
-        std::array<__fp16, 32768> buffer;
+        std::array<imath_half_bits_t, 32768> buffer;
         for (const auto &r : ranges) {
             if (r.source < 0 || r.destination < 0 || r.count <= 0 || r.source + 4*r.count > full.bytes ||
                 r.destination + 2*r.count > half.bytes || !output.seek(r.destination))
@@ -87,12 +121,13 @@ QString convert_vitmatte(const QString &directory, const std::atomic_bool &stop)
                 for (qint64 i = 0; i < n; ++i) {
                     float value;
                     std::memcpy(&value, src + i * 4, 4);
-                    buffer[i] = static_cast<__fp16>(value);
+                    buffer[i] = imath_float_to_half(value);
                 }
                 if (output.write(reinterpret_cast<const char *>(buffer.data()), 2*n) != 2*n)
                     return "Cannot write FP16 weights. Check free space.";
             }
         }
+        source.unmap(data);
         if (!output.flush() || !verified(output, half, stop))
             return "The converted FP16 file failed verification. The original is unchanged.";
         if (stop || !output.rename(target.fileName()))

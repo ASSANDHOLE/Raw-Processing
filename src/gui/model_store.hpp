@@ -3,6 +3,7 @@
 #pragma once
 #include <QCryptographicHash>
 #include <QDialog>
+#include <QDateTime>
 #include <QFutureWatcher>
 #include <QNetworkAccessManager>
 #include <QPointer>
@@ -24,6 +25,7 @@ struct ModelDownload {
 };
 ModelDownload sam_model_download();
 ModelDownload vitmatte_model_download();
+QString vitmatte_directory();
 class ModelStore : public QObject {
     Q_OBJECT
   public:
@@ -53,17 +55,25 @@ class ModelStore : public QObject {
     }
     bool setDirectory(const QString &path);
     void verify();
-#ifdef Q_OS_MACOS
+    void verifyIfNeeded();
+    bool verified() const;
     bool supportsHalfPrecision() const;
     bool halfPrecision() const;
     void convertToHalf();
-#endif
     void download(bool replace = false);
     void cancel();
   signals:
     void changed();
 
   private:
+    struct Stamp {
+        QString path;
+        qint64 size{};
+        QDateTime modified, changed, created;
+        bool operator==(const Stamp &) const = default;
+    };
+    Stamp stamp() const;
+    Stamp checked_;
     QString directory_, message_;
     ModelDownload package_;
     State state_{State::Missing};
@@ -93,8 +103,6 @@ class ModelDialog : public QDialog {
     QProgressBar *progress_;
     QPushButton *download_, *cancel_, *use_;
     void refresh();
-#ifdef Q_OS_MACOS
     QPushButton *precision_{};
-#endif
 };
 }

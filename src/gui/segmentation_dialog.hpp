@@ -22,7 +22,8 @@ class SegmentationDialog : public QDialog {
     Q_OBJECT
   public:
     explicit SegmentationDialog(const Result &photo, const QString &weights, Viewport *presentation,
-                                QWidget *parent = nullptr, std::optional<MaskShape> existing = {});
+                                QWidget *parent = nullptr, std::optional<MaskShape> existing = {},
+                                ModelStore *matteStore = nullptr);
     ~SegmentationDialog() override;
     Viewport *viewport() const {
         return canvas_;

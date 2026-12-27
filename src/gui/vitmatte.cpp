@@ -69,11 +69,9 @@ struct VitMatte::Impl {
         if (!weights.open(QIODevice::ReadOnly))
             throw std::runtime_error("Cannot open ViTMatte weights. Check the model location.");
         auto expected = vitmatte_model_download();
-#ifdef Q_OS_MACOS
         const bool half = QFileInfo(file).fileName() == vitmatte_fp16().filename;
         if (half)
             expected = vitmatte_fp16();
-#endif
         if (weights.size() != expected.bytes)
             throw std::runtime_error("Unexpected ViTMatte size. Verify the model before using it.");
         auto *data = weights.map(0, weights.size());
@@ -89,19 +87,24 @@ struct VitMatte::Impl {
         if (root.dirName() == "MacOS")
             root = QDir(root.filePath("../Resources"));
 #endif
-        auto path = root.filePath("models/vitmatte-base/alpha.onnx");
+#ifdef Q_OS_WIN
+        const auto halfGraph = "models/vitmatte-base/alpha-fp16-dml.onnx";
+        const auto halfHash = "59ab9c160fc6ed8810eb6ffc7af501af1f53cd7b658bec61f2424104562e8212";
+#else
+        const auto halfGraph = "models/vitmatte-base/alpha-fp16.onnx";
+        const auto halfHash = "78713893d2ce0bb12bed14b5f58bdd041120374e26a7caa7d3f1263269a43237";
+#endif
+        auto path = root.filePath(half ? halfGraph : "models/vitmatte-base/alpha.onnx");
         check_cancelled(cancel);
-#ifdef Q_OS_MACOS
-        if (half)
-            path = root.filePath("models/vitmatte-base/alpha-fp16.onnx");
         QFile graph(path);
         if (!graph.open(QIODevice::ReadOnly))
             throw std::runtime_error("Cannot open the bundled ViTMatte graph.");
         const auto graphBytes = graph.readAll();
-        const auto graphHash = half ? "78713893d2ce0bb12bed14b5f58bdd041120374e26a7caa7d3f1263269a43237"
+        const auto graphHash = half ? halfHash
                                     : "e12032c4b25c5378a42b71fe30b9d783d5e4bfd733b3f898af731693b2a4e6e6";
         if (QCryptographicHash::hash(graphBytes, QCryptographicHash::Sha256).toHex() != graphHash)
             throw std::runtime_error("ViTMatte graph verification failed.");
+#ifdef Q_OS_MACOS
         // Cache only the graph compiled by Core ML. A cache hit never replaces
         // verification of the original checkpoint. No image data is cached here.
         // Both the directory and the graph path influence ONNX Runtime's Core ML
@@ -176,7 +179,13 @@ struct VitMatte::Impl {
             session = load(false);
         }
 #else
-        session = load(true);
+        try {
+            session = load(true);
+        } catch (const Ort::Exception &error) {
+            if (half)
+                throw std::runtime_error(std::string("DirectML could not load FP16. Restore FP32 via AI model. ") + error.what());
+            throw;
+        }
 #endif
     }
     void run() {

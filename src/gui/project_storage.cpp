@@ -201,18 +201,19 @@ void writeProjectFile(const QString &path, Json document, const Edits &edits) {
         }
         checkTable(table);
     }
-    // Older readers would silently render a rotated ellipse axis-aligned.
-    // Require the newer pipeline only in projects which actually use rotation.
-    const auto rotated = [](const LayerAdjustments &stage) {
+    // Protect new spatial edits from silently rendering differently in older readers.
+    const auto requireVersion = [&](const LayerAdjustments &stage) {
         for (const auto &group : stage.masks)
-            for (const auto &shape : group.shapes)
-                if (shape.rotation != 0)
-                    return true;
-        return false;
+            for (const auto &shape : group.shapes) {
+                if (shape.gradient_linear || shape.gradient_midpoint != .5f)
+                    document["pipeline_version"] = 28;
+                else if (shape.rotation != 0 && document.at("pipeline_version") < 27)
+                    document["pipeline_version"] = 27;
+            }
     };
-    if (rotated(edits) || std::any_of(edits.layers.begin(), edits.layers.end(),
-                                      [&](const auto &layer) { return rotated(layer.adjustments); }))
-        document["pipeline_version"] = 27;
+    requireVersion(edits);
+    for (const auto &layer : edits.layers)
+        requireVersion(layer.adjustments);
     auto header = document.dump(binary ? -1 : 2);
     require(header.size() <= size_t(maxManifest), "Project settings exceed 64 MiB excluding mask images");
     QSaveFile file(path);
@@ -296,7 +297,8 @@ ProjectData readProjectFile(const QString &path) {
             "Not a Raw Processing project");
     require(!binary || !document.contains("mask_payloads"), "Unexpected JSON images in compact project");
     if (document.contains("mask_planes")) {
-        const bool jxl = document.at("pipeline_version") == 26 || document.at("pipeline_version") == 27;
+        const bool jxl = document.at("pipeline_version") == 26 || document.at("pipeline_version") == 27 ||
+                         document.at("pipeline_version") == 28;
         require(jxl || document.at("pipeline_version") == 25, "Unsupported mask storage format");
         if (jxl)
             require(document.at("mask_codec") == (binary ? "jxl" : "jxl-z85"), "Invalid mask encoding");

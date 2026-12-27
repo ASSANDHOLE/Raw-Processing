@@ -5829,6 +5829,115 @@ class DesktopTests : public QObject {
         s.kind = "rectangle";
         QVERIFY_THROWS_EXCEPTION(std::invalid_argument, validate_mask(s,200,180));
     }
+    void gradient_strength_preview() {
+        MaskShape s;
+        s.kind = "linear";
+        s.points = {{100, 150}, {300, 150}};
+        QCOMPARE(mask_weight(s, 150, 150), .15625f);
+        auto legacy = nlohmann::json(s);
+        legacy.erase("gradient_midpoint");
+        legacy.erase("gradient_linear");
+        QCOMPARE(legacy.get<MaskShape>(), s);
+        s.gradient_linear = true;
+        QCOMPARE(mask_weight(s, 150, 150), .25f);
+        s.gradient_midpoint = .25f;
+        QCOMPARE(mask_weight(s, 150, 150), .5f);
+        s.opacity = .8f;
+        Viewport canvas;
+        prepareTestWindow(canvas);
+        canvas.resize(640, 540);
+        canvas.show();
+        auto view = canvas.view();
+        view.center_x = 200;
+        view.center_y = 150;
+        view.zoom = canvas.devicePixelRatioF();
+        QImage backdrop(view.width, view.height, QImage::Format_ARGB32);
+        backdrop.fill(Qt::darkGray);
+        canvas.restoreView(200, 150, view.zoom, false);
+        canvas.setFrame(backdrop, view, 400, 300, 0);
+        const auto wp = [&](double x, double y) { return canvas.widgetAt({x, y}).toPoint(); };
+        canvas.setMasks({{1,s}}, 1, 1, true, true, {.5f, false, false, true});
+        const auto at = [&](double x) { return canvas.maskStrengthAt(wp(x, 88)).value_or(-1.f); };
+        QCOMPARE(at(50), 0.f);
+        QCOMPARE(at(150), .2f);
+        QCOMPARE(at(350), .4f);
+        const auto shot = canvas.sdrSnapshot();
+        const auto pixel = [&](double x) {
+            return shot.pixelColor(wp(x, 88) * canvas.devicePixelRatioF());
+        };
+        if (qEnvironmentVariableIsSet("RAWDEV_GRADIENT_SHOT")) {
+            QVERIFY(shot.save(qEnvironmentVariable("RAWDEV_GRADIENT_SHOT")));
+            qInfo() << shot.size() << shot.devicePixelRatio() << pixel(50) << pixel(350);
+        }
+        QVERIFY(pixel(50).red() < 2);
+        QVERIFY(std::abs(pixel(350).green() - 102) <= 2);
+        QSignalSpy changed(&canvas, &Viewport::maskGeometryChanged);
+        auto drag = [&](QPoint from, QPoint to, Qt::KeyboardModifiers mods = {}) {
+            QTest::mousePress(&canvas, Qt::LeftButton, mods, from);
+            QTest::mouseMove(&canvas, to, 5);
+            QTest::mouseRelease(&canvas, Qt::LeftButton, mods, to);
+        };
+        drag(wp(150,150), wp(250,150));
+        QCOMPARE(changed.count(), 1);
+        auto moved = qvariant_cast<MaskShape>(changed.last()[2]);
+        QCOMPARE(moved.gradient_midpoint, .75f);
+        QVERIFY(moved.points == s.points);
+        canvas.setMasks({{1,moved}}, 1, 1, true, true);
+        drag(wp(300,150), wp(300,164), Qt::ShiftModifier);
+        QVERIFY(changed.count() == 2);
+        QCOMPARE(qvariant_cast<MaskShape>(changed.last()[2]).points[1].y, 150.f);
+        canvas.setOverlaysVisible(false);
+        QCOMPARE(at(250), -1.f);
+        canvas.setOverlaysVisible(true);
+        MaskShape brush;
+        brush.id = 2;
+        brush.kind = "brush";
+        brush.points = {{350,88}};
+        brush.opacity = .5f;
+        brush.operation = "subtract";
+        canvas.setMasks({{1,s},{1,brush}}, 1, 0, true, true, {.5f});
+        QCOMPARE(at(350), .2f);
+        canvas.setMasks({{1,s},{1,brush,false}}, 1, 0, true, true, {.5f});
+        QCOMPARE(at(350), .4f);
+        canvas.setMasks({{1,s,false}}, 1, 1, true, true);
+        QCOMPARE(at(150), -1.f);
+        MaskShape object;
+        object.kind = "raster";
+        object.points = {{0,0},{400,300}};
+        object.raster = {2,2,std::make_shared<const std::vector<unsigned char>>(4,128)};
+        canvas.setMasks({{1,object}}, 1, 1, true, true, {.5f});
+        QVERIFY(std::abs(at(150) - 64.f/255) < .0001f);
+        Edits e;
+        auto &group = e.layers.emplace_back().adjustments.masks.emplace_back();
+        group.shapes = {moved};
+        e.masks.emplace_back().shapes = {object};
+        QTemporaryDir dir;
+        const auto header = nlohmann::json{{"format","rawprocessing-project"},{"version",11},{"pipeline_version",24}};
+        for (auto name : {"gradient.rawproc", "gradient.rawproc.json"}) {
+            const auto file = dir.filePath(name);
+            writeProjectFile(file, header, e);
+            const auto project = readProjectFile(file);
+            QCOMPARE(project.document.at("pipeline_version"), 28);
+            QCOMPARE(edits_from_json(project.document.at("edits"),project.planes), e);
+        }
+        s.gradient_midpoint = 0;
+        QVERIFY_THROWS_EXCEPTION(std::invalid_argument, validate_mask(s,400,300));
+        MaskPanel panel;
+        Edits plain;
+        plain.masks.emplace_back().shapes = {moved};
+        panel.setEdits(plain, true, {});
+        panel.select(1, 1);
+        QVERIFY(!panel.fill());
+        panel.togglePreview();
+        QVERIFY(panel.fill());
+        QCOMPARE(panel.findChild<QDoubleSpinBox *>("gradientMidpoint")->value(), 75.);
+        QCOMPARE(panel.findChild<QDoubleSpinBox *>("shapeStrength")->value(), 80.);
+        QCOMPARE(panel.findChild<QComboBox *>("gradientCurve")->currentIndex(), 1);
+        QSignalSpy edited(&panel, &MaskPanel::edited);
+        panel.findChild<QDoubleSpinBox *>("gradientMidpoint")->setValue(37.);
+        QCOMPARE(edited.count(), 1);
+        QCOMPARE(qvariant_cast<Edits>(edited.last()[0]).masks.front().shapes.front().gradient_midpoint, .37f);
+    }
     void ellipse_interaction() {
         Viewport canvas;
         prepareTestWindow(canvas);
@@ -5883,6 +5992,74 @@ class DesktopTests : public QObject {
         QTest::keyClick(&canvas,Qt::Key_Escape);
         QTest::mouseRelease(&canvas,Qt::LeftButton,Qt::NoModifier,wp(268,150));
         QCOMPARE(changed.count(),4);
+    }
+    void gradient_editor_workflow() {
+        if (!QFileInfo::exists(workflowPhoto()))
+            QSKIP("Requires a local RAW");
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        MainWindow window(false);
+        prepareTestWindow(window);
+        window.resize(1350,870);
+        window.show();
+        QVERIFY(window.openPath(workflowPhoto()));
+        QTRY_VERIFY_WITH_TIMEOUT(window.ready() && !window.busy(), 60000);
+        auto *panel = window.findChild<MaskPanel *>("maskPanel");
+        auto *action = window.findChild<QAction *>("toggleMaskStrength");
+        auto *inspector = window.findChild<AdjustmentPanel *>();
+        QVERIFY(panel && action && inspector);
+        inspector->showLocal();
+        auto *canvas = window.viewport();
+        const auto size = canvas->imageSize();
+        MaskShape shape;
+        shape.kind = "linear";
+        shape.points = {{size.width * .24f, size.height * .68f}, {size.width * .66f, size.height * .21f}};
+        panel->addShape(shape);
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(), 30000);
+        panel->findChild<QTabWidget *>("maskProperties")->setCurrentIndex(1);
+        auto *mid = panel->findChild<QDoubleSpinBox *>("gradientMidpoint");
+        auto *strength = panel->findChild<QDoubleSpinBox *>("shapeStrength");
+        QVERIFY(mid && strength && mid->isVisible() && strength->isVisible());
+        mid->setValue(36);
+        strength->setValue(80);
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(), 30000);
+        const auto saved = window.edits();
+        QCOMPARE(saved.masks.front().shapes.front().gradient_midpoint, .36f);
+        QCOMPARE(saved.masks.front().shapes.front().opacity, .8f);
+        const int undo = window.undoStack()->index();
+        QVERIFY(action->isEnabled());
+        action->trigger();
+        QVERIFY(panel->fill());
+        QVERIFY(action->isChecked());
+        const auto a = shape.points.front(), b = shape.points.back();
+        const auto point = canvas->widgetAt({std::lerp(a.x,b.x,.36f),std::lerp(a.y,b.y,.36f)});
+        auto amount = canvas->maskStrengthAt(point);
+        QVERIFY(amount && std::abs(*amount - .4f) < .0001f);
+        QMouseEvent move(QEvent::MouseMove, point, canvas->mapToGlobal(point), Qt::NoButton,
+                         Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(canvas, &move);
+        QCoreApplication::processEvents();
+        QCOMPARE(panel->findChild<QLabel *>("maskStrengthReadout")->text(), QString("40%"));
+        if (qEnvironmentVariableIsSet("RAWDEV_GRADIENT_EDITOR_SHOT"))
+            QVERIFY(sdrWindowSnapshot(window).scaledToWidth(1350,Qt::SmoothTransformation)
+                    .save(qEnvironmentVariable("RAWDEV_GRADIENT_EDITOR_SHOT")));
+        panel->findChild<QComboBox *>("maskPreviewStyle")->setCurrentIndex(1);
+        QCOMPARE(window.undoStack()->index(), undo);
+        QCOMPARE(window.edits(), saved);
+        action->trigger();
+        QVERIFY(!canvas->maskStrengthAt(point));
+        window.undoStack()->undo();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(), 30000);
+        QCOMPARE(window.edits().masks.front().shapes.front().opacity, 1.f);
+        window.undoStack()->redo();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(), 30000);
+        for (const auto file : {"gradient.rawproc", "gradient.rawproc.json"}) {
+            const auto path = tmp.filePath(file);
+            QVERIFY(window.saveProject(path));
+            QVERIFY(window.openPath(path));
+            QTRY_VERIFY_WITH_TIMEOUT(window.ready() && !window.busy(), 60000);
+            QCOMPARE(window.edits(), saved);
+        }
     }
     void ellipse_editor() {
         QTemporaryDir temp;
@@ -7261,11 +7438,7 @@ class DesktopTests : public QObject {
         auto *action = window.findChild<QAction *>("selectObject");
         QVERIFY(action && action->isEnabled());
         action->trigger();
-        auto *install = window.findChild<ModelDialog *>();
-        QVERIFY(install);
-        auto *use = install->findChild<QPushButton *>("modelUse");
-        QTRY_VERIFY_WITH_TIMEOUT(use->isVisible(), 15000);
-        use->click();
+        QVERIFY(!window.findChild<ModelDialog *>());
         SegmentationDialog *dialog = nullptr;
         QTRY_VERIFY_WITH_TIMEOUT((dialog = window.findChild<SegmentationDialog *>()), 30000);
         if (!native_presentation_available()) {
@@ -8283,6 +8456,13 @@ class DesktopTests : public QObject {
                     QVERIFY2(compare(e, flip) < 1.5e-4f, "GPU mask shape/orientation mismatch");
             }
             auto &set = e.masks[0];
+            for (bool linear : {false,true}) {
+                set.shapes.front().gradient_midpoint = linear ? .25f : .8f;
+                set.shapes.front().gradient_linear = linear;
+                set.shapes.front().opacity = .62f;
+                set.shapes.front().invert = linear;
+                QVERIFY2(compare(e, 0) < 1.5e-4f, "Gradient midpoint preview differed from CPU export");
+            }
             set.shapes = {area};
             set.shapes.front().kind = "ellipse";
             set.shapes.front().points = {{20,36},{102,60}};

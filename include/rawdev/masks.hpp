@@ -101,6 +101,9 @@ struct MaskShape {
     MaskSource source;
     // Clockwise degrees in the authored plane. The two corners remain unrotated.
     float rotation{};
+    // Fraction of the start-to-end vector where the gradient reaches half strength.
+    float gradient_midpoint{.5f};
+    bool gradient_linear{};
     bool operator==(const MaskShape &) const = default;
 };
 struct MaskRange {
@@ -128,7 +131,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MaskPoint, x, y)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MaskRepair, points, radius_x, radius_y, softness, erase)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MaskShape, id, kind, operation, points, feather, radius,
                                                 opacity, enabled, invert, anchored, space, raster, feathering,
-                                                edges, source, rotation)
+                                                edges, source, rotation, gradient_midpoint, gradient_linear)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MaskRange, luminance, color, low, high, softness, hue, width)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MaskGroup, id, name, enabled, invert, opacity, shapes, range,
                                                 grade, white_balance, defringe, ignore_global, exclusive,

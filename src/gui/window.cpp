@@ -358,6 +358,11 @@ MainWindow::MainWindow(bool interactive, QWidget *parent) : QMainWindow(parent),
     if (modelPath.isEmpty() && interactive_)
         modelPath = QSettings().value("segmentation/modelDirectory").toString();
     model_store_ = new ModelStore(modelPath, sam_model_download(), this);
+    matte_store_ = new ModelStore(vitmatte_directory(), vitmatte_model_download(), this);
+    if (interactive_ || qEnvironmentVariableIsSet("RAWDEV_MODEL_DIRECTORY"))
+        QTimer::singleShot(0, model_store_, &ModelStore::verifyIfNeeded);
+    if (interactive_ || qEnvironmentVariableIsSet("RAWDEV_VITMATTE_DIRECTORY"))
+        QTimer::singleShot(0, matte_store_, &ModelStore::verifyIfNeeded);
     connect(model_store_, &ModelStore::changed, this, [this, previous = model_store_->directory()]() mutable {
         if (interactive_ && previous != model_store_->directory()) {
             previous = model_store_->directory();
@@ -1270,6 +1275,12 @@ MainWindow::MainWindow(bool interactive, QWidget *parent) : QMainWindow(parent),
     outlines_->setChecked(true);
     local->addWidget(outlines_);
     masks_panel_ = new MaskPanel(this, viewport_);
+    mask_strength_action_ = viewMenu->addAction(tr("Show mask strength"));
+    mask_strength_action_->setObjectName("toggleMaskStrength");
+    mask_strength_action_->setShortcut(QKeySequence("M"));
+    mask_strength_action_->setCheckable(true);
+    mask_strength_action_->setEnabled(false);
+    connect(mask_strength_action_, &QAction::triggered, masks_panel_, &MaskPanel::togglePreview);
     auto *layers = viewMenu->addAction(tr("Layers…"));
     layers->setObjectName("layersAction");
     layers->setShortcut(QKeySequence("Ctrl+Shift+L"));
@@ -2097,9 +2108,23 @@ void MainWindow::syncMasks() {
                 s.enabled = s.enabled && g.enabled;
                 shapes.push_back({g.id, s, activeOverlays().mask(g.id, s.id)});
             }
+    MaskPreview preview;
+    bool available = false;
+    if (!raw) {
+        for (const auto &group : activeAdjustments().masks)
+            if (group.id == masks_panel_->group()) {
+                available = true;
+                preview = {group.enabled ? group.opacity : 0.f, group.invert,
+                           group.whole_image && activeOverlays().mask(group.id, 0),
+                           masks_panel_->monochromePreview()};
+                break;
+            }
+    }
+    mask_strength_action_->setEnabled(enabled && available);
+    mask_strength_action_->setChecked(available && masks_panel_->fill());
     viewport_->setMasks(std::move(shapes), raw ? 0 : masks_panel_->group(),
                         raw ? selected_region_ : masks_panel_->shape(), enabled,
-                        !raw && masks_panel_->fill());
+                        available && masks_panel_->fill(), preview);
     rectangle_action_->setEnabled(enabled && !crop_active_);
     select_object_->setEnabled(enabled && !raw && !controller_->busy() && !crop_active_);
     rectangle_action_->setToolTip(
@@ -2445,8 +2470,25 @@ void MainWindow::openSelection(int repairGroup, int repairMask) {
     pixel_edit_action_->setChecked(false);
     if (!ready_ || !canEditLayer() || crop_active_ || exporting_ || bypass_action_->isChecked())
         return;
-    if (!repairGroup && model_store_->state() != ModelStore::State::Ready) {
-        showModels();
+    disconnect(selection_check_);
+    if (!repairGroup && !model_store_->verified()) {
+        if (model_store_->state() != ModelStore::State::Error)
+            model_store_->verifyIfNeeded();
+        if (model_store_->state() == ModelStore::State::Verifying) {
+            // A click during startup joins the in-flight check, without opening the installer.
+            status_->setText(tr("Preparing object selection…"));
+            selection_check_ = connect(model_store_, &ModelStore::changed, this,
+                [this, source = source_token_, layer = active_layer_] {
+                    if (source != source_token_ || layer != active_layer_)
+                        return;
+                    if (model_store_->verified())
+                        showSegmentation();
+                    else if (model_store_->state() == ModelStore::State::Error)
+                        showModels();
+                }, Qt::SingleShotConnection);
+        } else {
+            showModels();
+        }
         return;
     }
     if (segmentation_dialog_) {
@@ -2477,7 +2519,7 @@ void MainWindow::openSelection(int repairGroup, int repairMask) {
     }
     selection_pending_ = false;
     rectangle_action_->setChecked(false);
-    segmentation_dialog_ = new SegmentationDialog(last_, model_store_->weightsPath(), viewport_, this, existing);
+    segmentation_dialog_ = new SegmentationDialog(last_, model_store_->weightsPath(), viewport_, this, existing, matte_store_);
     if (!interactive_ && !qEnvironmentVariableIsSet("RAWDEV_VISIBLE_TESTS"))
         segmentation_dialog_->setAttribute(Qt::WA_DontShowOnScreen);
     segmentation_dialog_->setAttribute(Qt::WA_DeleteOnClose);
@@ -2856,7 +2898,7 @@ bool MainWindow::openSources(const QString &path, const QStringList &provided, b
                  !(version >= 5 &&
                    (pipeline == 13 || pipeline == 14 || pipeline == 15 || pipeline == 16 || pipeline == 17 ||
                     pipeline == 18 || pipeline == 19 || pipeline == 20 || pipeline == 21 || pipeline == 22 ||
-                    pipeline == 23 || pipeline == 24 || pipeline == 25 || pipeline == 26 || pipeline == 27))))
+                    pipeline == 23 || pipeline == 24 || pipeline == 25 || pipeline == 26 || pipeline == 27 || pipeline == 28))))
                 throw std::runtime_error("Unsupported project format/version");
             project = QFileInfo(path).absoluteFilePath();
             raw = QDir(QFileInfo(project).absolutePath())

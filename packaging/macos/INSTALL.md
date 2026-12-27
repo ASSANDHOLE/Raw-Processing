@@ -1,8 +1,8 @@
-# Raw Processing 1.3.5 for Apple silicon
+# Raw Processing 1.3.6 for Apple silicon
 
 ## Install or update
 
-1. Save open projects and quit Raw Processing. Open **Raw-Processing-1.3.5-arm64.dmg**.
+1. Save open projects and quit Raw Processing. Open **Raw-Processing-1.3.6-arm64.dmg**.
 2. Drag **Raw Processing** onto **Applications**. Choose **Replace** to update a previous installation.
 3. Eject the disk image and launch **Raw Processing** from Applications.
 4. If prompted about Sony ARW files, choose **Make Default** to open them in Raw Processing or **Keep Current** to preserve your viewer. You can choose **File → Make Default for Sony ARW…** later.
@@ -16,6 +16,12 @@ The build targets Apple silicon on macOS 14 or later. It was tested on macOS 27.
 - New mask projects use pipeline 26. Keep an original copy with **Save project as** when older editors still need to read it.
 - Keep the original RAW file or capture group with its project. The DMG contains the editor, resources and native libraries. It excludes photos and personal projects.
 - SAM and ViTMatte reuse verified files from the standard RawProcessing models folder in your account’s Library/Application Support. On another Mac, install the models on first use or select the folder containing your existing files. Previously saved masks still open offline.
+
+## Changes in 1.3.6
+
+- Installed SAM and ViTMatte files are verified in the background at launch.
+- Auto Estimate now uses offline camera profiles when they agree with measured Bayer noise.
+- Press M to preview mask strength. Adjust a gradient with the center diamond or the Shape controls. A gradient with a custom midpoint or linear falloff uses pipeline 28 and requires 1.3.6 or later.
 
 ## Changes in 1.3.5
 

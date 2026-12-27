@@ -45,11 +45,18 @@ file(SHA256 "${rawdev_matte_assets}/alpha.onnx" rawdev_matte_hash)
 if(NOT rawdev_matte_hash STREQUAL "e12032c4b25c5378a42b71fe30b9d783d5e4bfd733b3f898af731693b2a4e6e6")
     message(FATAL_ERROR "ViTMatte graph checksum mismatch")
 endif()
+set(rawdev_half_graph "${rawdev_matte_assets}/alpha-fp16-dml.onnx")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${rawdev_half_graph}")
+file(SHA256 "${rawdev_half_graph}" rawdev_half_hash)
+if(NOT rawdev_half_hash STREQUAL "59ab9c160fc6ed8810eb6ffc7af501af1f53cd7b658bec61f2424104562e8212")
+    message(FATAL_ERROR "ViTMatte FP16 graph checksum mismatch")
+endif()
 function(rawdev_deploy_segmentation target)
-    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${rawdev_matte_assets}/alpha.onnx")
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${rawdev_matte_assets}/alpha.onnx" "${rawdev_half_graph}")
     add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory "${rawdev_matte_assets}"
-            "$<TARGET_FILE_DIR:${target}>/models/vitmatte-base"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/models/vitmatte-base"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${rawdev_matte_assets}/alpha.onnx" "${rawdev_half_graph}"
+            "${rawdev_matte_assets}/NOTICE.txt" "$<TARGET_FILE_DIR:${target}>/models/vitmatte-base"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets/sam2-base-plus"
             "$<TARGET_FILE_DIR:${target}>/models/sam2-base-plus"
         COMMENT "Deploy native segmentation runtime and weight-free model graphs")

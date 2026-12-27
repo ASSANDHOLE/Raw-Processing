@@ -122,7 +122,7 @@ struct SegmentationDialog::State {
     }
 };
 SegmentationDialog::SegmentationDialog(const Result &input, const QString &weights, Viewport *presentation,
-                                       QWidget *parent, std::optional<MaskShape> existing)
+                                       QWidget *parent, std::optional<MaskShape> existing, ModelStore *matteStore)
     : QDialog(parent), state_(std::make_shared<State>()) {
     setObjectName("segmentationDialog");
     state_->existing = std::move(existing);
@@ -219,14 +219,7 @@ SegmentationDialog::SegmentationDialog(const Result &input, const QString &weigh
     layout->addLayout(instruction_row);
     auto *matting = new QHBoxLayout;
     layout->addLayout(matting);
-    const auto package = vitmatte_model_download();
-    auto directory = qEnvironmentVariable("RAWDEV_VITMATTE_DIRECTORY");
-    if (directory.isEmpty())
-        directory = QSettings().value("segmentation/vitmatteDirectory").toString();
-    const auto portable = QDir(QCoreApplication::applicationDirPath()).filePath("models/" + package.id);
-    if (directory.isEmpty() && QFileInfo::exists(QDir(portable).filePath(package.filename)))
-        directory = portable;
-    matte_store_ = new ModelStore(directory, package, this);
+    matte_store_ = matteStore ? matteStore : new ModelStore(vitmatte_directory(), vitmatte_model_download(), this);
     run_matte_ = new QPushButton(tr("Refine with ViTMatte"), this);
     run_matte_->setObjectName("runVitMatte");
     run_matte_->setToolTip(tr("Refine the edited mask, including painted edges, at original resolution."));
@@ -251,7 +244,6 @@ SegmentationDialog::SegmentationDialog(const Result &input, const QString &weigh
     matting->addStretch();
     model_button_ = new QPushButton(tr("AI model…"), this);
     model_button_->setObjectName("vitMatteModel");
-#ifdef Q_OS_MACOS
     const auto showPrecision = [this] {
         const auto format = matte_store_->halfPrecision() ? tr("FP16") : tr("FP32");
         model_button_->setToolTip(tr("Manage ViTMatte-B and change precision. Current format is %1.").arg(format));
@@ -261,7 +253,6 @@ SegmentationDialog::SegmentationDialog(const Result &input, const QString &weigh
         if (!matte_store_->busy())
             showPrecision();
     });
-#endif
     matting->addWidget(model_button_);
     connect(model_button_, &QPushButton::clicked, this, &SegmentationDialog::showMatteModel);
     connect(run_matte_, &QPushButton::clicked, this, &SegmentationDialog::requestMatte);
@@ -604,6 +595,11 @@ void SegmentationDialog::updateMatteControls() {
 }
 void SegmentationDialog::showMatteModel() {
     if (!matte_dialog_) {
+#ifdef Q_OS_WIN
+        // A mapped DirectML checkpoint cannot be removed during conversion/restore.
+        if (!matting_)
+            state_->matte.reset();
+#endif
         matte_dialog_ = new ModelDialog(matte_store_, this);
         matte_dialog_->setWindowModality(Qt::WindowModal);
         matte_dialog_->setAttribute(Qt::WA_DeleteOnClose);
@@ -625,7 +621,7 @@ void SegmentationDialog::requestMatte() {
     }
     if (busy() || !prediction_valid_ || !refined_.pixels)
         return;
-    if (matte_store_->state() != ModelStore::State::Ready) {
+    if (!matte_store_->verified()) {
         if (!QFileInfo::exists(matte_store_->weightsPath()) ||
             matte_store_->state() == ModelStore::State::Error) {
             showMatteModel();
@@ -634,7 +630,7 @@ void SegmentationDialog::requestMatte() {
         verifying_matte_ = true;
         updateMatteControls();
         status_->setText(tr("Verifying ViTMatte-B…"));
-        matte_store_->verify();
+        matte_store_->verifyIfNeeded();
         return;
     }
     matting_ = true;
