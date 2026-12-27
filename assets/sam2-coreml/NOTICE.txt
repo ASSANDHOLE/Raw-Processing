@@ -1,0 +1,3 @@
+These Core ML templates were converted from Meta SAM 2.1 Hiera Base Plus, revision b7320756a13354e7530a63935656d35b2f91a290, using the Transformers implementation. SAM 2 and Transformers are distributed under the Apache License, Version 2.0. See licenses/SAM2-Apache-2.0.txt and licenses/Transformers-Apache-2.0.txt in the application distribution.
+
+Each template includes the converted graph, constant-folded tensors and a recipe for the external tensors. Installation requires the original model.safetensors with the SHA-256 recorded in the model manifest. Conversion and recipe generation are in scripts/convert_sam.py and scripts/pack-coreml-sam.py.

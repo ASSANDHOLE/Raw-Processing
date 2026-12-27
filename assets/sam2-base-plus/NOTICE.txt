@@ -1,0 +1,13 @@
+SAM 2.1 Base+ image inference graphs for RawProcessing
+
+Model weights: Meta Platforms, Inc. and affiliates, Apache License 2.0.
+Official source: https://huggingface.co/facebook/sam2.1-hiera-base-plus
+Revision: b7320756a13354e7530a63935656d35b2f91a290
+
+Graphs generated using the Sam2Model implementation from Hugging Face
+Transformers 4.57.3 (Apache License 2.0), PyTorch 2.9.1 and ONNX 1.19.1.
+The graphs reference the official model.safetensors byte ranges. The
+trainable-weight initializers are not bundled in these graph files.
+
+See licenses/SAM2-Apache-2.0.txt and licenses/Transformers-Apache-2.0.txt
+beside the application, and manifest.json for graph hashes and contracts.

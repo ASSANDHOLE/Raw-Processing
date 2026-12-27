@@ -1,0 +1,15 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.onnx binary
+*.mlmodel binary
+*.z binary
+*.ico binary
+*.icns binary
+*.diff -text
+*.patch -text
+# Keep upstream notice files and patch context byte-for-byte.
+licenses/** -text -whitespace
+assets/**/LICENSE -text -whitespace
+*.diff -whitespace
+*.patch -whitespace
+src/temperature_table.hpp -text -whitespace

@@ -1,0 +1,11 @@
+ViTMatte-B, Composition-1k by Jingfeng Yao et al.
+https://github.com/hustvl/ViTMatte
+Checkpoint: https://huggingface.co/hustvl/vitmatte-base-composition-1k
+Revision: bf486d01a7d9e3dbcc8400f7942835caf0eaf76e
+License: Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
+See licenses/Transformers-Apache-2.0.txt for the license text.
+alpha.onnx is a fixed-size inference graph exported from the Hugging Face
+Transformers implementation with equivalent relative-position matrix
+multiplications. Parameter data is referenced in the original checkpoint.
+alpha-fp16.onnx is a modified half-precision graph for Apple silicon.
+The app can convert the same checkpoint locally using fp16-ranges.inc.

@@ -1,0 +1,13 @@
+{
+  "name": "rawprocessing-processing-deps",
+  "version-string": "1",
+  "dependencies": [
+    { "name": "exiv2", "default-features": false, "features": ["bmff", "png", "xmp"] },
+    "lensfun",
+    { "name": "libavif", "default-features": false, "features": ["aom"] },
+    { "name": "libheif", "default-features": false, "features": ["hevc"] },
+    "libjpeg-turbo",
+    "libjxl",
+    { "name": "opencv4", "default-features": false, "features": ["intrinsics"] }
+  ]
+}

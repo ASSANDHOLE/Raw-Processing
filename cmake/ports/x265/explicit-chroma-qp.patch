@@ -1,0 +1,54 @@
+--- a/source/x265.h
++++ b/source/x265.h
+@@ -2370,6 +2370,9 @@
+ 
+     /*tune*/
+     const char* tune;
++
++    /* Allow the application to request literal zero chroma offsets for 4:4:4. */
++    int bAutoChromaQpOffset;
+ } x265_param;
+ 
+ /* x265_param_alloc:
+--- a/source/common/param.cpp
++++ b/source/common/param.cpp
+@@ -272,6 +272,7 @@
+     param->selectiveSAO = 0;
+ 
+     /* Coding Quality */
++    param->bAutoChromaQpOffset = 1;
+     param->cbQpOffset = 0;
+     param->crQpOffset = 0;
+     param->rdPenalty = 0;
+@@ -969,6 +970,12 @@
+ #endif
+ 
++    if (!strcmp(name, "auto-chroma-qp-offset"))
++    {
++        p->bAutoChromaQpOffset = x265_atobool(value, bError);
++        return bError ? X265_PARAM_BAD_VALUE : 0;
++    }
++
+     if (0) ;
+     OPT("asm")
+     {
+ #if X265_ARCH_X86
+@@ -2838,6 +2845,7 @@
+     if (strlen(src->analysisReuseFileName)) snprintf(dst->analysisReuseFileName, X265_MAX_STRING_SIZE, "%s", src->analysisReuseFileName);
+     else dst->analysisReuseFileName[0] = 0;
+     dst->bLossless = src->bLossless;
++    dst->bAutoChromaQpOffset = src->bAutoChromaQpOffset;
+     dst->cbQpOffset = src->cbQpOffset;
+     dst->crQpOffset = src->crQpOffset;
+     dst->preferredTransferCharacteristics = src->preferredTransferCharacteristics;
+--- a/source/encoder/encoder.cpp
++++ b/source/encoder/encoder.cpp
+@@ -4027,7 +4027,7 @@
+         p->bEnableAMP = false;
+ 
+     /* In 444, chroma gets twice as much resolution, so halve quality when psy-rd is enabled */
+-    if (p->internalCsp == X265_CSP_I444 && p->psyRd)
++    if (p->bAutoChromaQpOffset && p->internalCsp == X265_CSP_I444 && p->psyRd)
+     {
+         if (!p->cbQpOffset && !p->crQpOffset)
+         {
