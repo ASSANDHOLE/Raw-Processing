@@ -2,7 +2,12 @@
 
 A non-destructive RAW photo editor for **Apple silicon and Windows**. Use different demosaicing algorithms in different parts of a photo, grade in scene-linear Rec.2020, and check HDR highlights in nits.
 
-[Download the latest release](https://github.com/ASSANDHOLE/Raw-Processing/releases/latest) · [Build on macOS or Windows](docs/BUILD.md)
+| Download 1.3.5 | Signing and notarization |
+| --- | --- |
+| [macOS · Apple silicon (DMG)](https://github.com/ASSANDHOLE/Raw-Processing/releases/download/v1.3.5/Raw-Processing-1.3.5-arm64.dmg) | The disk image and app are **signed with Developer ID and notarized by Apple**. |
+| [Windows · x64 (MSI)](https://github.com/ASSANDHOLE/Raw-Processing/releases/download/v1.3.5/Raw-Processing-1.3.5-windows-x64.msi) | The installer and editor are **unsigned**. Windows may show an unknown publisher or a SmartScreen warning. |
+
+[Release notes and SHA-256 checksums](https://github.com/ASSANDHOLE/Raw-Processing/releases/tag/v1.3.5) · [Build on macOS or Windows](docs/BUILD.md)
 
 [RAW refinement](#raw-refinement) · [RAW denoising](#raw-denoising) · [SAM and ViTMatte](#sam-and-vitmatte) · [Curves](#preview-affected-colors) · [Fine control](#fine-control-and-pixel-editing) · [HDR accuracy](#hdr-accuracy)
 
