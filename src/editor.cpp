@@ -155,7 +155,8 @@ void validate_edits(const Edits &edits, int width, int height) {
         throw std::invalid_argument("Unknown reconstruction algorithm");
     if (edits.raw_denoising.enabled && edits.raw_denoising.model && !algorithm_valid("rawnind"))
         throw std::invalid_argument("Unknown reconstruction algorithm");
-    if (edits.highlights != HighlightMode::None && edits.highlights != HighlightMode::Inpaint)
+    if (edits.highlights != HighlightMode::None && edits.highlights != HighlightMode::Inpaint &&
+        edits.highlights != HighlightMode::WhiteCeiling)
         throw std::invalid_argument("Unknown highlight mode");
     if (edits.regions.size() > 128)
         throw std::invalid_argument("Maximum 128 regions per photograph");
@@ -286,7 +287,7 @@ nlohmann::json edits_to_json(const Edits &edits, bool omit_mask_payloads, std::v
                            {"mask", r.mask.points.empty() ? nlohmann::json() : nlohmann::json(r.mask)}});
     result.update({
         {"algorithm", edits.algorithm},
-        {"highlights", edits.highlights == HighlightMode::None ? "none" : "inpaint"},
+        {"highlights", edits.highlights == HighlightMode::None ? "none" : edits.highlights == HighlightMode::WhiteCeiling ? "white" : "inpaint"},
         {"raw_detail", edits.raw_detail},
         {"raw_denoising", edits.raw_denoising},
         {"output_peak_nits", edits.effective_output_peak()}, // Legacy readers use zero for direct rendering.
@@ -306,9 +307,9 @@ Edits edits_from_json(const nlohmann::json &j, std::span<const RasterMask> plane
     Edits result;
     result.algorithm = j.at("algorithm").get<std::string>();
     const auto mode = j.at("highlights").get<std::string>();
-    if (mode != "none" && mode != "inpaint")
+    if (mode != "none" && mode != "inpaint" && mode != "white")
         throw std::invalid_argument("Unknown highlight mode");
-    result.highlights = mode == "none" ? HighlightMode::None : HighlightMode::Inpaint;
+    result.highlights = mode == "none" ? HighlightMode::None : mode == "white" ? HighlightMode::WhiteCeiling : HighlightMode::Inpaint;
     result.grade = j.at("grade").get<Grade>();
     // Older projects used straight segments; retain their exact rendering.
     if (!j.at("grade").contains("curves") || (!j.at("grade")["curves"].contains("smooth") &&
@@ -612,7 +613,7 @@ const RawFrame &Session::frame() const {
 }
 std::string Session::reconstruction_key(const std::string &algorithm, HighlightMode mode) const {
     return pixel_shift_data_ ? std::string("pixel-shift")
-                             : algorithm + (mode == HighlightMode::None ? ":none" : ":inpaint");
+                             : algorithm + (mode == HighlightMode::None ? ":none" : mode == HighlightMode::WhiteCeiling ? ":white" : ":inpaint");
 }
 std::shared_ptr<const Image> Session::cached_image(const std::string &key, bool corrected) {
     const auto it = std::find_if(

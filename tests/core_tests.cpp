@@ -56,6 +56,26 @@ void run() {
     require(variance[0][1] > 0 && std::abs(variance[1][0]/white[2] - variance[0][1]/white[1]) < 1e-8f,
             "Bayer noise calibration depends on white-balance gain");
 
+    // Bright lamps can exhaust all four phases at unequal white-balanced values.
+    auto light=calibration;
+    light.reconstruction_scale=2;
+    light.sensor_clip={65535,32767.5f,60000};
+    light.metadata.erase("sensor_white_by_phase");
+    light.camera_to_srgb={{{1,0,0},{0,1,0},{0,0,1}}};
+    for(int y=0;y<96;++y) for(int x=0;x<96;++x) {
+        const int c=light.cfa[y&1][x&1];
+        light.mosaic[y*96+x]= (x>24 && x<72 && y>24 && y<72) ? light.sensor_clip[c] : 3500.f;
+    }
+    for(auto alg:{"rcd","amaze","lmmse"}) {
+        const auto before=rawdev::reconstruct(light,alg,rawdev::HighlightMode::None);
+        const auto white=rawdev::reconstruct(light,alg,rawdev::HighlightMode::WhiteCeiling);
+        const auto rgb=white.pixels[48*96+48];
+        require(rgb[0]==2 && rgb[1]==2 && rgb[2]==2,"White ceiling did not preserve a neutral HDR core");
+        require(white.pixels[12*96+12]==before.pixels[12*96+12],"Unclipped background changed");
+        const auto paint=rawdev::reconstruct(light,alg,rawdev::HighlightMode::Inpaint);
+        const auto tint=paint.pixels[48*96+48];
+        require(tint[1]>.85f*tint[0] && tint[1]>.85f*tint[2],"Inpaint left a magenta core");
+    }
     // Exercise all four Bayer phases and the actual upstream routines. A neutral
     // flat field must stay neutral, including image borders, in every algorithm.
     for (unsigned phase = 0; phase < 4; ++phase) {

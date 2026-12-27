@@ -36,7 +36,8 @@ class MaskOverlay {
     bool key(QKeyEvent *event, bool shortcut = false);
     void paint(QPainter &painter);
     bool hasOverlay() const;
-    std::optional<float> strengthAt(QPointF widgetPoint) const;
+    void previewGradient(int group, int id, const std::vector<MaskPoint> &stops);
+    std::optional<float> strengthAt(QPointF widgetPoint, bool hover = false) const;
     bool staticGuides() const { return !down_ && tool_.isEmpty() && draft_.points.empty(); }
     void clear();
     void pauseInteraction();
@@ -67,6 +68,8 @@ class MaskOverlay {
     struct SampleShape {
         const MaskShape *shape;
         bool current;
+        const MaskShape *clip{};
+        bool clipCurrent{};
     };
     std::vector<SampleShape> previewShapes(const MaskShape *draft) const;
     float sample(std::span<const SampleShape> shapes, QPointF imagePoint, bool single) const;

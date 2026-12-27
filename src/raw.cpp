@@ -483,9 +483,126 @@ void clean_mosaic(const RawFrame &source, RawFrame &out, float amount, const Cfa
     });
 }
 
+// A saturated Bayer tile has no color measurement left. White balance turns the
+// three sensor ceilings into unequal RGB values, often magenta under bright lamps.
+// Estimate a local chromaticity only in connected highlights containing a blown
+// core. Isolated single-channel clipping stays with librtprocess.
+void repair_clipped_lights(const RawFrame &frame, std::array<std::vector<float>, 3> &planes,
+                           bool neutral, const CancelCheck &cancel) {
+    if (frame.layout != RawLayout::Bayer)
+        return;
+    const int width = frame.width, height = frame.height;
+    const int cols = width / 2, rows = height / 2;
+    const auto white = prepared_phase_whites(frame);
+    std::vector<unsigned char> flags(size_t(cols) * rows);
+    enum : unsigned char { bright = 1, core = 2, visited = 4 };
+    auto cell = [&](int x, int y) {
+        const auto *p = frame.mosaic.data() + (size_t(2 * y) * width + 2 * x);
+        return std::array<float, 4>{p[0] / white[0], p[1] / white[1],
+                                    p[width] / white[2], p[width+1] / white[3]};
+    };
+    for (int y = 0; y < rows; ++y) {
+        check_cancelled(cancel);
+        for (int x = 0; x < cols; ++x) {
+            const auto v = cell(x, y);
+            if (*std::max_element(v.begin(), v.end()) >= .93f)
+                flags[y*cols+x] = *std::min_element(v.begin(), v.end()) >= .97f ? core : bright;
+        }
+    }
+    std::vector<int> connected;
+    std::array<std::vector<float>,2> colors;
+    const float ceiling = *std::max_element(frame.sensor_clip.begin(),frame.sensor_clip.end());
+    for (int seed = 0; seed < int(flags.size()); ++seed) {
+        if (flags[seed] != core)
+            continue;
+        connected.assign(1, seed);
+        flags[seed] |= visited;
+        for (auto &samples : colors)
+            samples.clear();
+        for (size_t k = 0; k < connected.size(); ++k) {
+            if ((k & 4095) == 0)
+                check_cancelled(cancel);
+            const int i = connected[k], x = i % cols, y = i / cols;
+            for (int v = std::max(0,y-1); v <= std::min(rows-1,y+1); ++v)
+                for (int u = std::max(0,x-1); u <= std::min(cols-1,x+1); ++u) {
+                    auto &flag = flags[v*cols+u];
+                    if (flag & visited)
+                        continue;
+                    if (flag) {
+                        connected.push_back(v*cols+u);
+                        flag |= visited;
+                        continue;
+                    }
+                    if (neutral || colors[0].size() >= 4096)
+                        continue;
+                    const auto samples = cell(u,v);
+                    Rgb rgb{};
+                    for (int phase=0; phase<4; ++phase) {
+                        const int c = frame.cfa[phase/2][phase%2];
+                        rgb[c] += samples[phase] * white[phase] * (c == 1 ? .5f : 1.f);
+                    }
+                    if (rgb[1] < .075f * frame.sensor_clip[1] ||
+                        *std::min_element(rgb.begin(),rgb.end()) < .25f * rgb[1] ||
+                        *std::max_element(rgb.begin(),rgb.end()) > 3.f * rgb[1])
+                        continue;
+                    colors[0].push_back(rgb[0]/rgb[1]);
+                    colors[1].push_back(rgb[2]/rgb[1]);
+                }
+        }
+        // In the absence of donors, use neutral camera white. Limit the tint
+        // contribution from very steep edges and neighboring colored objects.
+        const auto ratio = [](std::vector<float> &values) {
+            if (values.size() < 6)
+                return 1.f;
+            auto mid = values.begin() + values.size()/2;
+            std::nth_element(values.begin(),mid,values.end());
+            // Sampling a high-contrast edge at different Bayer sites biases
+            // ratios. Fade uncertain color toward white in the lost core.
+            return std::lerp(1.f, std::clamp(*mid,.65f,1.45f), .32f);
+        };
+        const Rgb tint{ratio(colors[0]), 1, ratio(colors[1])};
+        const auto clippedCount = connected.size();
+        for (size_t k = 0; k < clippedCount; ++k) {
+            const auto x = connected[k] % cols, y = connected[k] / cols;
+            for (int v = std::max(0,y-1); v <= std::min(rows-1,y+1); ++v)
+                for (int u = std::max(0,x-1); u <= std::min(cols-1,x+1); ++u)
+                    if (!flags[v*cols+u]) {
+                        connected.push_back(v*cols+u);
+                        flags[v*cols+u] = visited;
+                    }
+        }
+        size_t done = 0;
+        for (int tile : connected) {
+            if ((done++ & 4095) == 0) check_cancelled(cancel);
+            const int tx = 2*(tile%cols), ty = 2*(tile/cols);
+            for (int y=ty; y<ty+2; ++y)
+                for (int x=tx; x<tx+2; ++x) {
+                    const size_t i = size_t(y)*width+x;
+                    const float r = planes[0][i], g = planes[1][i], b = planes[2][i];
+                    const float hi = std::max(r,b);
+                    const float threshold = std::clamp((g / frame.sensor_clip[1] - .66f) / .27f,0.f,1.f);
+                    const float fringe = std::clamp((std::min(r,b) - g * 1.12f) /
+                                                   (frame.sensor_clip[1] * .22f), 0.f, 1.f);
+                    const float plausible = std::clamp((std::min(r,b) / frame.sensor_clip[1] - .2f) / .5f, 0.f, 1.f);
+                    float mix = std::max(threshold * plausible, fringe * std::clamp((hi / ceiling - .22f) / .45f,0.f,1.f));
+                    if (flags[tile] & core)
+                        mix = 1;
+                    if (mix == 0)
+                        continue;
+                    // Preserve the HDR peak and any recovered intensity variation.
+                    const float peak = ((flags[tile] & core) ? ceiling : std::max({r,g,b})) /
+                                       std::max({tint[0],tint[1],tint[2]});
+                    for (int c=0; c<3; ++c)
+                        planes[c][i] = std::lerp(planes[c][i], peak*tint[c], mix);
+                }
+        }
+    }
+}
+
 Image finish_camera(const RawFrame &frame, HighlightMode highlights,
-                    std::array<std::vector<float>, 3> &planes, std::array<std::vector<float *>, 3> &rows) {
-    if (highlights == HighlightMode::Inpaint) {
+                    std::array<std::vector<float>, 3> &planes, std::array<std::vector<float *>, 3> &rows,
+                    const CancelCheck &cancel) {
+    if (highlights != HighlightMode::None) {
         std::array<float, 3> maxima{};
         bool near_clipping = false;
         for (int c = 0; c < 3; ++c) {
@@ -497,18 +614,32 @@ Image finish_camera(const RawFrame &frame, HighlightMode highlights,
         // The upstream routine derives thresholds from maxima. Do not run it on
         // an entirely unexposed/unclipped image or with a zero channel maximum.
         if (near_clipping && *std::min_element(maxima.begin(), maxima.end()) > 1e-6f) {
-            const auto error =
-                HLRecovery_inpaint(frame.width, frame.height, rows[0].data(), rows[1].data(), rows[2].data(),
+            if (highlights == HighlightMode::Inpaint) {
+                const auto error = HLRecovery_inpaint(frame.width, frame.height, rows[0].data(), rows[1].data(), rows[2].data(),
                                    maxima.data(), frame.sensor_clip.data(), [](double) { return false; });
-            if (error != RP_NO_ERROR)
-                throw std::runtime_error("Highlight inpainting failed");
+                if (error != RP_NO_ERROR)
+                    throw std::runtime_error("Highlight inpainting failed");
+            }
+            repair_clipped_lights(frame, planes, highlights == HighlightMode::WhiteCeiling, cancel);
         }
     }
     Image output(frame.width, frame.height);
     const float scale = frame.reconstruction_scale / 65535.0f;
+    const float ceiling = *std::max_element(frame.sensor_clip.begin(),frame.sensor_clip.end()) * scale;
     for (std::size_t i = 0; i < output.pixels.size(); ++i) {
         Rgb camera{planes[0][i] * scale, planes[1][i] * scale, planes[2][i] * scale};
-        output.pixels[i] = srgb_to_rec2020(transform(frame.camera_to_srgb, camera));
+        auto rgb = srgb_to_rec2020(transform(frame.camera_to_srgb, camera));
+        if (highlights == HighlightMode::WhiteCeiling) {
+            // Also cover small emitters between Bayer cells and X-Trans highlights.
+            const float saturation = std::min({planes[0][i]/frame.sensor_clip[0],
+                                               planes[1][i]/frame.sensor_clip[1],
+                                               planes[2][i]/frame.sensor_clip[2]});
+            const float t = std::clamp((saturation - .86f) / .11f, 0.f, 1.f);
+            if (t > 0)
+                for (auto &channel : rgb)
+                    channel = std::lerp(channel, ceiling, t*t*(3-2*t));
+        }
+        output.pixels[i] = rgb;
     }
     return output;
 }
@@ -556,7 +687,7 @@ Image reconstruct_prepared(const RawFrame &frame, std::string_view algorithm, Hi
             throw std::runtime_error("X-Trans reconstruction failed: " + std::to_string(error));
         check_cancelled(cancel);
         // Both algorithms include their own X-Trans border interpolation.
-        return finish_camera(frame, highlights, planes, rows);
+        return finish_camera(frame, highlights, planes, rows, cancel);
     }
     if (algorithm == "amaze")
         error = amaze_demosaic(frame.width, frame.height, 0, 0, frame.width, frame.height, raw_rows.data(),
@@ -636,7 +767,7 @@ Image reconstruct_prepared(const RawFrame &frame, std::string_view algorithm, Hi
         if (!std::isfinite(modelY) || (std::abs(modelY) < 1e-12 && std::abs(nativeY) > 1e-12))
             throw std::runtime_error("RawNIND produced an invalid exposure reference");
         const float gain = std::abs(modelY) < 1e-12 ? 0.f : float(nativeY / modelY);
-        auto native = finish_camera(frame, highlights, planes, rows);
+        auto native = finish_camera(frame, highlights, planes, rows, cancel);
         for (int y = 0; y < frame.height; ++y) {
             check_cancelled(cancel);
             for (int x = 0; x < frame.width; ++x) {
@@ -647,7 +778,7 @@ Image reconstruct_prepared(const RawFrame &frame, std::string_view algorithm, Hi
         }
         decltype(camera.pixels)(camera.pixels.get_allocator()).swap(camera.pixels);
         auto basis = std::make_shared<RawNindBasis>(
-            RawNindBasis{std::move(native), finish_camera(frame, highlights, planes, rows), highlights});
+            RawNindBasis{std::move(native), finish_camera(frame, highlights, planes, rows, cancel), highlights});
         for (auto &plane : planes)
             std::vector<float>().swap(plane);
         if (detail.rawnind_texture)
@@ -661,7 +792,7 @@ Image reconstruct_prepared(const RawFrame &frame, std::string_view algorithm, Hi
         return mixed;
     }
 #endif
-    return finish_camera(frame, highlights, planes, rows);
+    return finish_camera(frame, highlights, planes, rows, cancel);
 }
 
 } // namespace

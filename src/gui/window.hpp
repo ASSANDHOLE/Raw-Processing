@@ -41,6 +41,7 @@ class ScopePlot;
 class MaskPanel;
 class LayerPanel;
 class ModelStore;
+class AgentControl;
 class ModelDialog;
 class SegmentationDialog;
 class MainWindow : public QMainWindow {
@@ -92,6 +93,9 @@ class MainWindow : public QMainWindow {
 #ifdef Q_OS_WIN
     std::unique_ptr<SdrSession> sdr_session_;
 #endif
+    friend class AgentControl;
+    AgentControl *agent_{};
+    QAction *agent_action_{};
     Controller *controller_{};
     Viewport *viewport_{};
     QUndoStack *undo_{};

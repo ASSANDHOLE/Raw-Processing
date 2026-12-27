@@ -91,6 +91,7 @@ struct GpuProcessor::Impl {
             float feather[4]{};
         } shapes[64];
         float points[2048][4]{};
+        float stops[64][16][4]{};
     } mask_params;
     struct MaskCache {
         Surface surface;
@@ -323,11 +324,12 @@ struct GpuProcessor::Impl {
         g.invert = false;
         const int w = int(params.source[0]), h = int(params.source[1]);
         std::vector<float> values(size_t(w) * h);
+        const MaskLinks links(g);
         for (int y = 0; y < h; ++y) {
             check_cancelled(cancel);
             for (int x = 0; x < w; ++x)
                 values[size_t(y) * w + x] = mask_group_weight(g, float(params.tile[0] + x) + .5f,
-                                                              float(params.tile[1] + y) + .5f, {}, fields);
+                                                              float(params.tile[1] + y) + .5f, {}, fields, &links);
         }
         large_mask_tile.ensure(device.Get(), w, h, false, false, DXGI_FORMAT_R32_FLOAT);
         context->UpdateSubresource(large_mask_tile.texture.Get(), 0, nullptr, values.data(),
@@ -430,6 +432,12 @@ struct GpuProcessor::Impl {
             }
             cache.raster_key = rasters;
         }
+        const MaskLinks links(g);
+        std::array<unsigned,64> gpuSlots{};
+        unsigned slot = 0;
+        for (size_t i = 0; i < g.shapes.size(); ++i)
+            if (g.shapes[i].enabled)
+                gpuSlots[i] = ++slot;
         unsigned rasterIndex = 0;
         unsigned point = 0;
         for (size_t shape_index = 0; shape_index < g.shapes.size(); ++shape_index) {
@@ -455,6 +463,11 @@ struct GpuProcessor::Impl {
                         : shape.kind == "raster"  ? 5
                                                   : 4;
             s.info[3] = shape.operation == "add" ? 0 : shape.operation == "subtract" ? 1 : 2;
+            const int clip = links.parent[shape_index];
+            if (links.stencil[shape_index] || (clip >= 0 && !gpuSlots[clip]))
+                s.info[3] |= 512u;
+            else if (clip >= 0)
+                s.info[3] |= gpuSlots[clip] << 2;
             s.options[0] = shape.feather;
             s.options[1] = shape.radius;
             s.options[2] = shape.opacity;
@@ -467,6 +480,12 @@ struct GpuProcessor::Impl {
                            : shape.feathering.curve == "taper" ? 3.f
                                                                : 0.f;
             if (shape.kind == "linear") {
+                s.reference[2] = unsigned(shape.gradient_stops.size());
+                for (size_t k = 0; k < shape.gradient_stops.size(); ++k) {
+                    auto &v = m.stops[m.count[0]-1][k];
+                    v[0] = shape.gradient_stops[k].x;
+                    v[1] = shape.gradient_stops[k].y;
+                }
                 m.points[point][2] = shape.gradient_midpoint;
                 m.points[point][3] = float(shape.gradient_linear);
             }

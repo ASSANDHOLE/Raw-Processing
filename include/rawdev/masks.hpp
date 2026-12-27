@@ -104,6 +104,9 @@ struct MaskShape {
     // Fraction of the start-to-end vector where the gradient reaches half strength.
     float gradient_midpoint{.5f};
     bool gradient_linear{};
+    // Optional ordered (position, strength) stops. Empty keeps the original midpoint curve.
+    std::vector<MaskPoint> gradient_stops;
+    int within{}; // ID of a sibling used as a clipping mask, zero for none.
     bool operator==(const MaskShape &) const = default;
 };
 struct MaskRange {
@@ -131,7 +134,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MaskPoint, x, y)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MaskRepair, points, radius_x, radius_y, softness, erase)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MaskShape, id, kind, operation, points, feather, radius,
                                                 opacity, enabled, invert, anchored, space, raster, feathering,
-                                                edges, source, rotation, gradient_midpoint, gradient_linear)
+                                                edges, source, rotation, gradient_midpoint, gradient_linear,
+                                                gradient_stops, within)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MaskRange, luminance, color, low, high, softness, hue, width)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MaskGroup, id, name, enabled, invert, opacity, shapes, range,
                                                 grade, white_balance, defringe, ignore_global, exclusive,
@@ -143,7 +147,13 @@ void validate_masks(const std::vector<MaskGroup> &groups, int width, int height)
 void validate_mask_exclusivity(const std::vector<MaskGroup> &groups, int width, int height,
                                const std::function<bool()> &cancel = {}, const RawFrame *frame = nullptr);
 MaskPoint ellipse_axis(float degrees);
+float gradient_strength(const MaskShape &shape, float position);
 float mask_weight(const MaskShape &shape, float x, float y);
+struct MaskLinks {
+    std::array<int,64> parent{};
+    std::array<bool,64> stencil{};
+    explicit MaskLinks(const MaskGroup &);
+};
 float polygon_weight(std::span<const MaskPoint> points, float x, float y, float feather);
 using MaskFields = std::vector<std::shared_ptr<const CoordinateField>>;
 MaskFields mask_fields(const MaskGroup &group, MaskGeometry &geometry,
@@ -151,7 +161,8 @@ MaskFields mask_fields(const MaskGroup &group, MaskGeometry &geometry,
 float projected_mask_weight(const MaskShape &shape, float x, float y, const CoordinateField *field);
 float mask_brightness_ev(Rgb reference);
 float mask_group_weight(const MaskGroup &group, float x, float y, Rgb reference,
-                        std::span<const std::shared_ptr<const CoordinateField>> fields = {});
+                        std::span<const std::shared_ptr<const CoordinateField>> fields = {},
+                        const MaskLinks *links = nullptr);
 std::vector<MaskGroup> mask_reservations(const std::vector<MaskGroup> &groups);
 struct MaskCoverage {
     std::array<int, 4> bounds{}; // left, top, right, bottom; current corrected plane.

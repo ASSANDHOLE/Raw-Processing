@@ -256,7 +256,11 @@ MaskOverlay::Hit MaskOverlay::hit(QPointF p) const {
         for (size_t i = 0; i < points.size(); ++i)
             if (QLineF(widget(m.shape, points[i]), p).length() <= 10)
                 return {m.group, m.shape.id, int(i), false};
-        if (selected && m.shape.kind == "linear" && m.shape.points.size() == 2) {
+        if (selected && m.shape.kind == "linear" && !m.shape.gradient_stops.empty()) {
+            for (size_t i=1; i+1<m.shape.gradient_stops.size(); ++i)
+                if (QLineF(widget(m.shape,gradientPoint(m.shape,m.shape.gradient_stops[i].x)),p).length() <= 9)
+                    return {m.group,m.shape.id,int(i)+2,false};
+        } else if (selected && m.shape.kind == "linear" && m.shape.points.size() == 2) {
             const auto mid = widget(m.shape, gradientPoint(m.shape, m.shape.gradient_midpoint));
             if (QLineF(mid, p).length() <= 10)
                 return {m.group, m.shape.id, 2, false};
@@ -372,12 +376,20 @@ bool MaskOverlay::move(QMouseEvent *e) {
                     live_.rotation = float(std::remainder(std::round(degrees / step) * step, 360.));
                 }
             } else if (vertex_ >= 0 && live_.kind == "linear") {
-                if (vertex_ == 2) {
+                if (vertex_ >= 2) {
                     const auto a = original_.points[0], b = original_.points[1];
                     const float dx = b.x - a.x, dy = b.y - a.y;
                     const float t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / std::max(dx*dx + dy*dy, 1e-12f);
-                    if (cursor_ != start_)
-                        live_.gradient_midpoint = std::clamp(t, .05f, .95f);
+                    if (cursor_ != start_) {
+                        if (vertex_ == 2)
+                            live_.gradient_midpoint = std::clamp(t, .05f, .95f);
+                        else {
+                            const int k = vertex_-2;
+                            auto &v = live_.gradient_stops;
+                            if (k>0 && k+1<int(v.size()))
+                                v[k].x = std::clamp(t,v[k-1].x+.001f,v[k+1].x-.001f);
+                        }
+                    }
                 } else {
                     live_.points[vertex_] = e->modifiers().testFlag(Qt::ShiftModifier)
                         ? snapped(original_.points[vertex_ ^ 1], p) : p;
@@ -524,6 +536,14 @@ bool MaskOverlay::key(QKeyEvent *e, bool shortcut) {
     view_.invalidateGuides();
     return true;
 }
+void MaskOverlay::previewGradient(int group, int id, const std::vector<MaskPoint> &stops) {
+    for (auto &m : shapes_)
+        if (m.group == group && m.shape.id == id && m.shape.kind == "linear") {
+            m.shape.gradient_stops = stops;
+            fill_ = true;
+            view_.invalidateGuides();
+        }
+}
 std::vector<MaskOverlay::SampleShape> MaskOverlay::previewShapes(const MaskShape *draft) const {
     std::vector<SampleShape> samples;
     const auto add = [&](const MaskShape &s) {
@@ -539,8 +559,24 @@ std::vector<MaskOverlay::SampleShape> MaskOverlay::previewShapes(const MaskShape
         if (!m.visible || m.group != group_ || (selected_ && m.shape.id != selected_))
             continue;
         const auto &s = down_ && drag_group_ == m.group && drag_id_ == m.shape.id ? live_ : m.shape;
-        if (s.enabled || selected_)
+        if (!selected_ && std::any_of(shapes_.begin(),shapes_.end(),[&](const auto &other) {
+                return other.group==m.group && other.shape.within==s.id;
+            }))
+            continue;
+        if (!s.enabled && !selected_) continue;
+        if (!s.within) {
             add(s);
+            continue;
+        }
+        for (const auto &target : shapes_)
+            if (target.group==m.group && target.shape.id==s.within && target.shape.enabled) {
+                add(s);
+                auto &sample = samples.back();
+                sample.clip = &target.shape;
+                sample.clipCurrent = geometry_ ? target.shape.anchored && target.shape.space == geometry_->space()
+                                               : view_.flip_ == 0;
+                break;
+            }
     }
     return samples;
 }
@@ -549,10 +585,15 @@ float MaskOverlay::sample(std::span<const SampleShape> shapes, QPointF imagePoin
     float result = preview_.whole ? 1.f : 0.f;
     for (auto entry : shapes) {
         const auto &s = *entry.shape;
-        const auto q = entry.current ? MaskPoint{float(imagePoint.x()), float(imagePoint.y())}
-                                     : sensor(s, view_.widgetAt(imagePoint));
-        const float w = q.x < -1e8f || !std::isfinite(q.x) || !std::isfinite(q.y)
-                            ? 0.f : mask_weight(s, q.x, q.y);
+        const auto coverage = [&](const MaskShape &shape, bool current) {
+            const auto q = current ? MaskPoint{float(imagePoint.x()), float(imagePoint.y())}
+                                   : sensor(shape, view_.widgetAt(imagePoint));
+            return q.x < -1e8f || !std::isfinite(q.x) || !std::isfinite(q.y)
+                       ? 0.f : mask_weight(shape, q.x, q.y);
+        };
+        float w = coverage(s,entry.current);
+        if (entry.clip && w > 0)
+            w *= coverage(*entry.clip,entry.clipCurrent);
         if (single)
             return w * preview_.strength;
         if (s.operation == "add")
@@ -565,8 +606,8 @@ float MaskOverlay::sample(std::span<const SampleShape> shapes, QPointF imagePoin
     return (preview_.invert ? 1 - result : result) * preview_.strength;
 }
 
-std::optional<float> MaskOverlay::strengthAt(QPointF point) const {
-    if (!fill_ || !enabled_ || !view_.overlaysVisible() || !view_.frameRect().contains(point))
+std::optional<float> MaskOverlay::strengthAt(QPointF point, bool hover) const {
+    if ((!fill_ && !hover) || !enabled_ || !view_.overlaysVisible() || !view_.frameRect().contains(point))
         return {};
     const auto *draft = draft_.kind == "linear" && draft_.points.size() == 2 ? &draft_ : nullptr;
     const auto shapes = previewShapes(draft);
@@ -587,7 +628,8 @@ void MaskOverlay::paintStrength(QPainter &p, const MaskShape *draft) const {
     // Bound preview cost by the visible area and number of brush segments.
     // Cursor readings always sample the original mask, even while dragging.
     double cost = 0;
-    for (auto [s, current] : shapes) {
+    for (auto [s, current, clip, same] : shapes) {
+        if (clip) cost += (same ? 1 : 10) + clip->points.size()*.4;
         cost += current ? 1 : 10;
         if (s->kind == "polygon" || s->kind == "brush")
             cost += s->points.size() * .4;
@@ -656,9 +698,20 @@ void MaskOverlay::gradientGuides(QPainter &p, const MaskShape &s, float strength
         p.setPen(middle ? accent : Qt::white);
         p.drawText(badge, Qt::AlignCenter, label);
     };
-    rail(a, 0, false);
-    rail(b, 1, false);
-    rail(mid, .5f, true);
+    rail(a, gradient_strength(s,0), false);
+    rail(b, gradient_strength(s,1), false);
+    if (s.gradient_stops.empty())
+        rail(mid, .5f, true);
+    else {
+        float last = 0;
+        for (size_t i=1; i+1<s.gradient_stops.size(); ++i) {
+            const auto stop = s.gradient_stops[i];
+            if ((stop.x-last)*length>52 && (1-stop.x)*length>52) {
+                rail(widget(s,gradientPoint(s,stop.x)),stop.y,true);
+                last = stop.x;
+            }
+        }
+    }
     p.setPen(QPen(accent, 2));
     p.drawLine(a, b);
     p.setBrush(QColor("#24252a"));
@@ -666,7 +719,12 @@ void MaskOverlay::gradientGuides(QPainter &p, const MaskShape &s, float strength
         p.drawEllipse(v, 5, 5);
     p.setBrush(accent);
     p.setPen(QPen(QColor("#24252a"), 1));
-    p.drawPolygon(QPolygonF{mid + QPointF(0,-7), mid + QPointF(7,0), mid + QPointF(0,7), mid + QPointF(-7,0)});
+    auto diamond = [&](QPointF pt) {
+        p.drawPolygon(QPolygonF{pt+QPointF(0,-7),pt+QPointF(7,0),pt+QPointF(0,7),pt+QPointF(-7,0)});
+    };
+    if (s.gradient_stops.empty()) diamond(mid);
+    else for (size_t i=1; i+1<s.gradient_stops.size(); ++i)
+        diamond(widget(s,gradientPoint(s,s.gradient_stops[i].x)));
     p.restore();
 }
 

@@ -13,12 +13,19 @@ cbuffer MaskParameters : register(b1) {
     float4 mask_extra;
     MaskShapeData mask_shapes[64];
     float4 mask_points[2048];
+    float4 mask_stops[1024];
 };
 RWTexture2D<float> output_mask : register(u2);
 float mask_smooth(float t) { t=saturate(t); return t*t*(3-2*t); }
 float mask_segment(float2 p,float2 a,float2 b) {
     float2 v=b-a;
     return length(p-a-saturate(dot(p-a,v)/max(dot(v,v),1e-12))*v);
+}
+float mask_tangent(uint first,uint k,uint n) {
+    if(k==0 || k+1>=n) return 0;
+    float2 l=mask_stops[first+k-1].xy,m=mask_stops[first+k].xy,r=mask_stops[first+k+1].xy;
+    float u=(m.y-l.y)/(m.x-l.x),v=(r.y-m.y)/(r.x-m.x);
+    return u*v>0?2*u*v/(u+v):0;
 }
 float shape_weight(uint index,float2 p) {
     MaskShapeData s=mask_shapes[index];
@@ -46,9 +53,20 @@ float shape_weight(uint index,float2 p) {
     } else if(type==4) {
         float2 v=b-a;
         float t=saturate(dot(p-a,v)/max(dot(v,v),1e-12));
-        float mid=mask_points[start].z;
-        if(mid!=.5) t=t*(1-mid)/(t*(1-mid)+(1-t)*mid);
-        w=mask_points[start].w!=0?t:mask_smooth(t);
+        uint n=s.reference.z;
+        if(n>=2) {
+            uint first=index*16,k=1;
+            [loop] while(k+1<n && t>mask_stops[first+k].x) ++k;
+            float2 lo=mask_stops[first+k-1].xy,hi=mask_stops[first+k].xy;
+            float width=hi.x-lo.x, f=saturate((t-lo.x)/width);
+            w=mask_points[start].w!=0 ? lerp(lo.y,hi.y,f) :
+                saturate(lerp(lo.y,hi.y,mask_smooth(f)) + width*f*(1-f)*
+                    ((1-f)*mask_tangent(first,k-1,n)-f*mask_tangent(first,k,n)));
+        } else {
+            float mid=mask_points[start].z;
+            if(mid!=.5) t=t*(1-mid)/(t*(1-mid)+(1-t)*mid);
+            w=mask_points[start].w!=0?t:mask_smooth(t);
+        }
     } else {
         if(type==0) d=min(min(p.x-min(a.x,b.x),max(a.x,b.x)-p.x),min(p.y-min(a.y,b.y),max(a.y,b.y)-p.y));
         else if(type==1) {
@@ -86,9 +104,14 @@ float shape_weight(uint index,float2 p) {
 void mask_main(uint3 id : SV_DispatchThreadID) {
     if(id.x>=source.x || id.y>=source.y) return;
     float w=mask_count.w ? 1 : (mask_count.z ? fine_detail.Load(int3(id.xy,0)).r : 0);
+    bool active=mask_count.w!=0 || mask_count.z!=0;
     [loop] for(uint i=0;i<(mask_count.z ? 0 : mask_count.x);++i) {
+        uint bits=mask_shapes[i].info.w;
+        if((bits&512)!=0) continue;
+        active=true;
+        uint op=bits&3, parent=bits>>2;
         float v=shape_weight(i,float2(id.xy+tile.xy)+.5);
-        uint op=mask_shapes[i].info.w;
+        if(parent>0) v*=shape_weight(parent-1,float2(id.xy+tile.xy)+.5);
         w=op==0?max(w,v):op==1?w*(1-v):w*v;
     }
     float3 p=detail_input(int2(id.xy));
@@ -106,7 +129,7 @@ void mask_main(uint3 id : SV_DispatchThreadID) {
         float d=abs(hue-mask_range.w);d=min(d,abs(360-d));
         w*=delta<1e-6?0:1-mask_smooth((d-mask_extra.x*.5)/(mask_extra.x*.5));
     }
-    output_mask[id.xy]=mask_count.x==0 && !mask_count.w?0:(mask_group.y!=0?1-w:w)*mask_group.x;
+    output_mask[id.xy]=!active?0:(mask_group.y!=0?1-w:w)*mask_group.x;
 }
 [numthreads(16,16,1)]
 void mask_exclude_main(uint3 id : SV_DispatchThreadID) {

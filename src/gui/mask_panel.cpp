@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR GPL-3.0-or-later
 // Copyright (c) 2026 Raw Processing contributors
 #include "mask_panel.hpp"
+#include "gradient_editor.hpp"
 #include "viewport.hpp"
 #include "adjustment_panel.hpp"
 #include "curve_editor.hpp"
@@ -159,6 +160,18 @@ MaskPanel::MaskPanel(QWidget *parent, Viewport *display) : QWidget(parent), disp
     operation_->setObjectName("maskOperation");
     operation_->addItems({"Add", "Subtract", "Intersect"});
     shapeForm->addRow("Combine", operation_);
+    within_ = new QComboBox(this);
+    within_->setObjectName("maskWithin");
+    within_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    within_->setToolTip(tr("Limit this shape to another mask in this set. The chosen mask becomes a boundary only. Unlink it here to use it independently."));
+    shapeForm->addRow(tr("Within"), within_);
+    connect(within_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (syncing_ || index < 0) return;
+        const int parent = within_->itemData(index).toInt();
+        update([parent](auto &,auto *s) {
+            if (s) s->within = parent;
+        }, tr("Clip mask"));
+    });
     mask_strength_ = number(this, "shapeStrength", 0, 100, 100, " %");
     mask_strength_->setToolTip(tr("Scale this shape before Add, Subtract or Intersect. Set strength scales the combined result."));
     shapeForm->addRow(tr("Mask strength"), mask_strength_);
@@ -174,6 +187,10 @@ MaskPanel::MaskPanel(QWidget *parent, Viewport *display) : QWidget(parent), disp
     midpoint_ = number(this, "gradientMidpoint", 5, 95, 50, " %");
     midpoint_->setToolTip(tr("Distance along the gradient at half strength. Drag the diamond on the photo or enter 50% to center it."));
     shapeForm->addRow(tr("Midpoint"), midpoint_);
+    auto *points = new QPushButton(tr("Gradient points…"), this);
+    points->setObjectName("gradientPoints");
+    shapeForm->addRow(points);
+    connect(points,&QPushButton::clicked,this,&MaskPanel::editGradient);
     connect(gradient_curve_, &QComboBox::currentIndexChanged, this, [this](int index) {
         update([index](auto &, auto *shape) {
             if (shape && shape->kind == "linear") shape->gradient_linear = index == 1;
@@ -275,8 +292,8 @@ MaskPanel::MaskPanel(QWidget *parent, Viewport *display) : QWidget(parent), disp
     preview->addStretch();
     if (display_)
         connect(display_, &Viewport::hovered, this, [this, readout](QPointF point) {
-            if (!fill_->isChecked() || !isVisible()) return;
-            const auto value = display_->maskStrengthAt(display_->widgetAt(point));
+            if (!isVisible()) return;
+            const auto value = display_->maskStrengthAt(display_->widgetAt(point), true);
             readout->setText(value ? QString::number(qRound(*value * 100)) + "%" : QString());
         });
     connect(this, &MaskPanel::selectionChanged, readout, &QLabel::clear);
@@ -486,6 +503,10 @@ void MaskPanel::setEdits(const Edits &edits, bool ready, const nlohmann::json &m
                 item, {QString::fromStdString(s.operation + " · " +
                                               (s.kind == "raster" ? "object selection" : s.kind == "linear" ? "gradient" : s.kind)) +
                        QString(" %1").arg(s.id)});
+            if (s.within)
+                child->setText(0,child->text(0)+tr(" within %1").arg(s.within));
+            else if (std::any_of(g.shapes.begin(),g.shapes.end(),[&](const auto &m){return m.within == s.id;}))
+                child->setText(0,tr("Boundary · %1").arg(child->text(0).section(" · ",1)));
             child->setData(0, Qt::UserRole, g.id);
             child->setData(0, Qt::UserRole + 1, s.id);
             child->setFlags(child->flags() | Qt::ItemIsUserCheckable);
@@ -541,7 +562,27 @@ void MaskPanel::refreshSelection() {
     auto *form = static_cast<QFormLayout *>(shape_controls_->layout());
     const bool gradient = shape && shape->kind == "linear";
     form->setRowVisible(rotation_, ellipse);
-    form->setRowVisible(midpoint_, gradient);
+    const bool boundary = shape && std::any_of(selected->shapes.begin(),selected->shapes.end(),
+        [&](const auto &s) { return s.within == shape->id; });
+    within_->clear();
+    within_->addItem(tr("No boundary"),0);
+    if (shape && !boundary)
+        for (const auto &other : selected->shapes)
+            if (other.id != shape->id && !other.within)
+                within_->addItem(tr("%1 · %2").arg(other.id).arg(other.kind == "raster" ? tr("Object") :
+                    other.kind == "linear" ? tr("Gradient") : QString::fromStdString(other.kind)), other.id);
+    within_->setCurrentIndex(shape ? within_->findData(shape->within) : 0);
+    form->setRowVisible(within_, within_->count()>1);
+    operation_->setEnabled(shape && !boundary);
+    auto *del = findChild<QPushButton *>("deleteMask");
+    del->setEnabled(!boundary);
+    del->setToolTip(boundary ? tr("Unlink the masks using this boundary first.") : QString());
+    form->setRowVisible(midpoint_, gradient && shape->gradient_stops.empty());
+    auto *points = findChild<QPushButton *>("gradientPoints");
+    form->setRowVisible(points, gradient);
+    if (gradient)
+        points->setText(shape->gradient_stops.empty() ? tr("Gradient points…") :
+                        tr("Gradient points (%1)…").arg(int(shape->gradient_stops.size())));
     form->setRowVisible(gradient_curve_, gradient);
     form->setRowVisible(radius_, !gradient);
     form->setRowVisible(brush_softness_, !gradient);
@@ -625,6 +666,76 @@ void MaskPanel::refreshSelection() {
             edges_->discard();
     }
 }
+void MaskPanel::editGradient() {
+    MaskShape initial;
+    for (const auto &g : edits_.masks)
+        if (g.id == group_)
+            for (const auto &s : g.shapes)
+                if (s.id == shape_) initial = s;
+    if (initial.kind != "linear")
+        return;
+    const auto revision = target_revision_;
+    const int group = group_, id = shape_;
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Gradient points"));
+    dialog.resize(490, 365);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *hint = new QLabel(tr("Click to add a point. Drag to change position and strength. "
+                               "Right-click an interior point to remove it. Up to 16 points."), &dialog);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    auto *plot = new GradientEditor(initial, &dialog);
+    layout->addWidget(plot, 1);
+    auto *row = new QHBoxLayout;
+    layout->addLayout(row);
+    auto *x = number(&dialog,"stopPosition",0,100,0," %");
+    auto *y = number(&dialog,"stopStrength",0,100,0," %");
+    for (auto *spin : {x,y}) {
+        spin->setDecimals(1);
+        spin->setSingleStep(.5);
+        spin->setKeyboardTracking(false);
+    }
+    row->addWidget(new QLabel(tr("Position"),&dialog));
+    row->addWidget(x);
+    row->addWidget(new QLabel(tr("Strength"),&dialog));
+    row->addWidget(y);
+    auto *remove = new QPushButton(tr("Remove"),&dialog);
+    remove->setAutoDefault(false);
+    row->addWidget(remove);
+    connect(remove,&QPushButton::clicked,plot,&GradientEditor::removePoint);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel|QDialogButtonBox::Ok,&dialog);
+    auto *simple = buttons->addButton(tr("Use simple midpoint"),QDialogButtonBox::ResetRole);
+    bool clear = false;
+    connect(simple, &QPushButton::clicked, &dialog, [&] { clear = true; dialog.accept(); });
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    layout->addWidget(buttons);
+    const auto change = [&] { plot->setPoint(x->value()/100.,y->value()/100.); };
+    connect(x,&QDoubleSpinBox::valueChanged,&dialog,change);
+    connect(y,&QDoubleSpinBox::valueChanged,&dialog,change);
+    const auto sync = [&] {
+        const auto &points = plot->shape().gradient_stops;
+        const int i = plot->selected();
+        const bool inside = i>0 && i+1<int(points.size());
+        const QSignalBlocker blockX(x),blockY(y);
+        x->setEnabled(inside);
+        remove->setEnabled(inside);
+        x->setValue(points[i].x*100);
+        y->setValue(points[i].y*100);
+        if (display_ && group_ == group && shape_ == id && revision == target_revision_)
+            display_->previewGradient(group,id,points);
+    };
+    connect(plot,&GradientEditor::changed,&dialog,sync);
+    sync();
+    if (dialog.exec()==QDialog::Accepted && revision==target_revision_ && group_==group && shape_==id) {
+        update([&](auto &, auto *s) {
+            if (s && s->kind=="linear")
+                s->gradient_stops = clear ? std::vector<MaskPoint>{} : plot->shape().gradient_stops;
+        },tr("Gradient points"));
+    }
+    emit selectionChanged(); // restore the document preview, including on Cancel
+}
+
 void MaskPanel::showEdges() {
     for (const auto &g : edits_.masks)
         if (g.id == group_)
@@ -960,8 +1071,10 @@ void MaskPanel::geometry(int group, int shape, const MaskShape &value) {
                     s.points = value.points;
                     if (s.kind == "ellipse")
                         s.rotation = value.rotation;
-                    if (s.kind == "linear")
+                    if (s.kind == "linear") {
                         s.gradient_midpoint = value.gradient_midpoint;
+                        s.gradient_stops = value.gradient_stops;
+                    }
                 }
     emit edited(e, "Mask geometry");
 }
@@ -970,7 +1083,11 @@ void MaskPanel::remove() {
     if (shape_) {
         for (auto &g : e.masks)
             if (g.id == group_)
+            {
+                if (std::any_of(g.shapes.begin(),g.shapes.end(),[&](const auto &s){return s.within==shape_;}))
+                    return;
                 std::erase_if(g.shapes, [&](const auto &s) { return s.id == shape_; });
+            }
         shape_ = 0;
     } else {
         std::erase_if(e.masks, [&](const auto &g) { return g.id == group_; });

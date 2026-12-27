@@ -67,7 +67,7 @@ class MaskPanel : public QWidget {
     unsigned target_revision_{};
     bool syncing_{}, ready_{};
     QTreeWidget *tree_{};
-    QComboBox *operation_{}, *gradient_curve_{}, *preview_style_{};
+    QComboBox *within_{}, *operation_{}, *gradient_curve_{}, *preview_style_{};
     QDoubleSpinBox *midpoint_{}, *mask_strength_{};
     QDoubleSpinBox *feather_{}, *rotation_{}, *radius_{}, *strength_{}, *exposure_{}, *contrast_{}, *saturation_{},
         *vibrance_{};
@@ -98,5 +98,6 @@ class MaskPanel : public QWidget {
     void showCurves(int group);
     void help();
     void showEdges();
+    void editGradient();
 };
 }

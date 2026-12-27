@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Raw Processing contributors
 #include <QDesktopServices>
 #include "window.hpp"
+#include "agent_control.hpp"
 #ifdef Q_OS_MACOS
 #include "arw_handler.hpp"
 #endif
@@ -115,7 +116,7 @@ class EditCommand : public QUndoCommand {
     bool mergeWith(const QUndoCommand *other) override {
         auto next = dynamic_cast<const EditCommand *>(other);
         if (!next || next->text() != text() || next->time_ - time_ > 600 || next->before_ != after_ ||
-            text().startsWith("Add ") || text().startsWith("Delete ") || text().startsWith("Duplicate ") ||
+            text().startsWith("Agent · ") || text().startsWith("Add ") || text().startsWith("Delete ") || text().startsWith("Duplicate ") ||
             text().startsWith("Repair object selection") || text() == "Auto Estimate" ||
             text() == "Crop photograph" || text() == "Reorder masks" || text() == "Mask geometry" ||
             text() == "Reorder layers" || text().startsWith("Region geometry") || text().startsWith("Edit pixel"))
@@ -368,6 +369,51 @@ MainWindow::MainWindow(bool interactive, QWidget *parent) : QMainWindow(parent),
             previous = model_store_->directory();
             QSettings().setValue("segmentation/modelDirectory", model_store_->directory());
         }
+    });
+    agent_ = new AgentControl(*this);
+    agent_action_ = editMenu->addAction(tr("Allow agent for this photo…"));
+    agent_action_->setObjectName("agentAccess");
+    agent_action_->setCheckable(true);
+    auto *stopAgent = toolbar->addAction(tr("Stop agent"));
+    stopAgent->setObjectName("stopAgent");
+    stopAgent->setVisible(false);
+    connect(stopAgent, &QAction::triggered, this, [this]{ agent_action_->setChecked(false); });
+    connect(agent_action_, &QAction::toggled, this, [this, stopAgent](bool on) {
+        if (!on) {
+            agent_->stop();
+            stopAgent->setVisible(false);
+            return;
+        }
+        if (interactive_) {
+            QMessageBox prompt(QMessageBox::Question, tr("Allow local agent access?"),
+                tr("Any program running as you can read this photo’s preview and sample pixels, "
+                   "change the view and make undoable edits. Your agent may send the preview to its model provider. "
+                   "It cannot open files, save or export through this connection.\n\n"
+                   "Use Stop agent to revoke access. Opening another photo also stops access."),
+                QMessageBox::Cancel,this);
+            auto *allow = prompt.addButton(tr("Allow this photo"),QMessageBox::AcceptRole);
+            prompt.setDefaultButton(QMessageBox::Cancel);
+            auto path = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+#ifdef Q_OS_WIN
+            path.replace("'", "''");
+#else
+            path.replace("'", "'\\''");
+#endif
+            prompt.setDetailedText(tr("One-time Codex setup. Run in a terminal, then restart your Codex session.\n\n") +
+                "codex mcp add raw-processing -- '" + path + "' --mcp");
+            const auto token = source_token_;
+            prompt.exec();
+            if (prompt.clickedButton()!=allow || token!=source_token_) {
+                agent_action_->setChecked(false);
+                return;
+            }
+        }
+        if (!agent_->start()) {
+            agent_action_->setChecked(false);
+            showError(tr("Agent access is unavailable. Stop access in other Raw Processing windows first."));
+            return;
+        }
+        stopAgent->setVisible(true);
     });
     auto *models = editMenu->addAction("Segmentation model…");
     models->setObjectName("segmentationModels");
@@ -1162,7 +1208,7 @@ MainWindow::MainWindow(bool interactive, QWidget *parent) : QMainWindow(parent),
     rawForm->addRow("Global algorithm", algorithmRow);
     highlights_ = new QComboBox(this);
     highlights_->setObjectName("highlights");
-    highlights_->addItems({"Preserve / no recovery", "Inpaint highlights"});
+    highlights_->addItems({"Preserve / no recovery", "Inpaint highlights", "White ceiling"});
     rawForm->addRow("Highlights", highlights_);
     raw_detail_ = new QPushButton("RAW detail…");
     raw_detail_->setToolTip("Demosaicing refinement and dual demosaicing");
@@ -1472,7 +1518,7 @@ MainWindow::MainWindow(bool interactive, QWidget *parent) : QMainWindow(parent),
         if (syncing_)
             return;
         auto e = edits_;
-        e.highlights = highlights_->currentIndex() ? HighlightMode::Inpaint : HighlightMode::None;
+        e.highlights = static_cast<HighlightMode>(highlights_->currentIndex());
         changeEdits(e, "Highlight mode");
     });
     connect(regions_, &QListWidget::currentRowChanged, this, [this](int row) {
@@ -1861,6 +1907,7 @@ void MainWindow::requestPreview() {
     controller_->submit(next);
 }
 MainWindow::~MainWindow() {
+    agent_->stop();
     qApp->removeEventFilter(this);
     ++*validation_generation_;
     validation_pool_.waitForDone();
@@ -2279,6 +2326,7 @@ void MainWindow::addRawPolygon(const MaskShape &shape, int id) {
                       : "Add RAW " + QString::fromStdString(shape.kind));
 }
 void MainWindow::syncControls() {
+    agent_action_->setEnabled(ready_ && !opening_);
     grid_action_->setChecked(viewport_->gridDivisions(crop_active_) != 0);
     syncing_ = true;
     output_rolloff_->setChecked(edits_.output_rolloff);
@@ -2292,7 +2340,7 @@ void MainWindow::syncControls() {
     const bool modelActive = bayer && edits_.raw_denoising.enabled && edits_.raw_denoising.model;
     algorithm_->setPlaceholderText("Handled by RAW denoising");
     algorithm_->setCurrentIndex(modelActive ? -1 : algorithm_->findData(QString::fromStdString(edits_.algorithm)));
-    highlights_->setCurrentIndex(edits_.highlights == HighlightMode::None ? 0 : 1);
+    highlights_->setCurrentIndex(int(edits_.highlights));
     const auto *layer = edits_.findLayer(active_layer_);
     const auto stage = edits_.stage(active_layer_);
     const auto name = layer ? QString::fromStdString(layer->name) : QString{};
@@ -2341,7 +2389,7 @@ void MainWindow::syncControls() {
         if (auto *item = model->item(1))
             item->setEnabled(!layer && bayer);
     highlights_->setToolTip(linear ? "Sensor highlight recovery requires mosaic data." : bracket_sources_.isEmpty()
-                                ? "Single-frame highlight color reconstruction"
+                                ? "Inpaint estimates color from the surroundings. White ceiling neutralizes blown light cores at the sensor peak."
                                 : "Bracket merging uses captured highlights from the other exposures. "
                                   "Single-frame inpainting is disabled.");
     bracket_action_->setEnabled(ready_ && !bracket_sources_.isEmpty() && !pixel_shift_source_);
@@ -2898,7 +2946,7 @@ bool MainWindow::openSources(const QString &path, const QStringList &provided, b
                  !(version >= 5 &&
                    (pipeline == 13 || pipeline == 14 || pipeline == 15 || pipeline == 16 || pipeline == 17 ||
                     pipeline == 18 || pipeline == 19 || pipeline == 20 || pipeline == 21 || pipeline == 22 ||
-                    pipeline == 23 || pipeline == 24 || pipeline == 25 || pipeline == 26 || pipeline == 27 || pipeline == 28))))
+                    pipeline == 23 || pipeline == 24 || pipeline == 25 || pipeline == 26 || pipeline == 27 || pipeline == 28 || pipeline == 29))))
                 throw std::runtime_error("Unsupported project format/version");
             project = QFileInfo(path).absoluteFilePath();
             raw = QDir(QFileInfo(project).absolutePath())
@@ -3032,6 +3080,7 @@ bool MainWindow::openSources(const QString &path, const QStringList &provided, b
             pixel_shift_dialog_ = nullptr;
             show_pixel_shift_when_ready_ = false;
             show_bracket_when_ready_ = false;
+            agent_action_->setChecked(false);
             ++source_token_;
             ready_ = false;
             exports_ = savedExport;
@@ -3290,6 +3339,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     if (sdr_session_ && !sdr_session_->confirmExit(this))
         return;
 #endif
+    agent_action_->setChecked(false);
     controller_->cancel();
     event->accept();
 }

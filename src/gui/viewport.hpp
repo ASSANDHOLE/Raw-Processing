@@ -78,6 +78,7 @@ class Viewport : public QWidget {
     std::optional<std::uint32_t> displayedRefresh() const { return hdr_ ? hdr_->displayedRefresh() : std::nullopt; }
     QImage hdrReadback();
     QImage sdrSnapshot();
+    std::optional<Rgb> sampleForAgent(QPoint photo, const std::shared_ptr<const Image> &processed, int orientation);
     std::uint64_t hdrFrames() const {
         return hdr_ ? hdr_->frames() : 0;
     }
@@ -111,6 +112,9 @@ class Viewport : public QWidget {
         return crop_->key(event, shortcut);
     }
     void setMasks(std::vector<CanvasMask> masks, int group, int selected, bool enabled, bool fill, MaskPreview preview = {});
+    void previewGradient(int group, int id, const std::vector<MaskPoint> &points) {
+        masks_->previewGradient(group, id, points);
+    }
     void setMaskTool(const QString &kind, float radius = 48, float softness = 50);
     void setRepairColor(QColor color) { repair_color_ = color; }
     void setOverlaysVisible(bool visible);
@@ -129,7 +133,7 @@ class Viewport : public QWidget {
     int draftMaskPoints() const {
         return masks_->draftPoints();
     }
-    std::optional<float> maskStrengthAt(const QPointF &point) const { return masks_->strengthAt(point); }
+    std::optional<float> maskStrengthAt(const QPointF &point, bool hover = false) const { return masks_->strengthAt(point, hover); }
     QPointF imageAt(const QPointF &widgetPoint) const;
     QPointF widgetAt(const QPointF &imagePoint) const;
     Size imageSize() const {

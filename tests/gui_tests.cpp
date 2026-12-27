@@ -14,6 +14,7 @@
 #include "export_dialog.hpp"
 #include "mask_edge_controls.hpp"
 #include "mask_panel.hpp"
+#include "gradient_editor.hpp"
 #include "model_store.hpp"
 #include "project_storage.hpp"
 #include "project_codec.hpp"
@@ -5829,6 +5830,74 @@ class DesktopTests : public QObject {
         s.kind = "rectangle";
         QVERIFY_THROWS_EXCEPTION(std::invalid_argument, validate_mask(s,200,180));
     }
+    void gradient_points_and_within() {
+        MaskShape s;
+        s.id=2;
+        s.kind="linear";
+        s.points={{0,20},{100,20}};
+        s.gradient_stops={{0,0},{.25f,1},{.5f,0},{.75f,.6f},{1,0}};
+        s.within=1;
+        MaskShape gate;
+        gate.kind="rectangle";
+        gate.points={{10,5},{60,70}};
+        gate.opacity=.5f;
+        gate.feather=0;
+        MaskGroup g;
+        g.shapes={gate,s};
+        validate_masks({g},120,90);
+        QCOMPARE(mask_group_weight(g,25,20,{}),.5f);
+        QCOMPARE(mask_group_weight(g,50,20,{}),0.f);
+        QCOMPARE(mask_group_weight(g,75,20,{}),0.f);
+        QCOMPARE(mask_weight(s,75,20),.6f);
+        std::reverse(g.shapes.begin(),g.shapes.end());
+        QCOMPARE(mask_group_weight(g,25,20,{}),.5f);
+        g.shapes[1].enabled=false;
+        QCOMPARE(mask_group_weight(g,25,20,{}),0.f);
+        g.shapes[1].enabled=true;
+        auto invalid=g;
+        invalid.shapes[1].within=2;
+        QVERIFY_THROWS_EXCEPTION(std::invalid_argument,validate_masks({invalid},120,90));
+        invalid=g;
+        invalid.shapes[0].within=4;
+        QVERIFY_THROWS_EXCEPTION(std::invalid_argument,validate_masks({invalid},120,90));
+        invalid=g;
+        invalid.shapes[0].gradient_stops[1].x=.5f;
+        QVERIFY_THROWS_EXCEPTION(std::invalid_argument,validate_masks({invalid},120,90));
+        Edits e;
+        e.masks={g};
+        e.highlights=HighlightMode::WhiteCeiling;
+        QTemporaryDir dir;
+        const auto header=nlohmann::json{{"format","rawprocessing-project"},{"version",11},{"pipeline_version",24}};
+        for(auto name:{"gradient.rawproc","gradient.rawproc.json"}) {
+            const auto file=dir.filePath(name);
+            writeProjectFile(file,header,e);
+            const auto project=readProjectFile(file);
+            QCOMPARE(project.document.at("pipeline_version"),29);
+            QCOMPARE(edits_from_json(project.document.at("edits"),project.planes),e);
+        }
+        MaskPanel panel;
+        panel.setEdits(e,true,{});
+        panel.select(1,2);
+        auto *within=panel.findChild<QComboBox *>("maskWithin");
+        QCOMPARE(within->currentData().toInt(),1);
+        panel.select(1,1);
+        QVERIFY(!panel.findChild<QPushButton *>("deleteMask")->isEnabled());
+        panel.select(1,2);
+        GradientEditor graph(s,&panel);
+        graph.resize(420,240);
+        graph.setAttribute(Qt::WA_DontShowOnScreen);
+        graph.show();
+        QTest::mouseClick(&graph,Qt::LeftButton,{},QPoint(185,102));
+        QCOMPARE(graph.shape().gradient_stops.size(),6u);
+        graph.setPoint(.4,.84);
+        QCOMPARE(graph.shape().gradient_stops[2].y,.84f);
+        graph.removePoint();
+        QCOMPARE(graph.shape().gradient_stops,s.gradient_stops);
+        for (int i=0;i<=1000;++i) {
+            const auto value=gradient_strength(s,float(i)/1000);
+            QVERIFY(value>=0 && value<=1);
+        }
+    }
     void gradient_strength_preview() {
         MaskShape s;
         s.kind = "linear";
@@ -5993,6 +6062,128 @@ class DesktopTests : public QObject {
         QTest::mouseRelease(&canvas,Qt::LeftButton,Qt::NoModifier,wp(268,150));
         QCOMPARE(changed.count(),4);
     }
+    void agent_workflow() {
+        const auto binary=qEnvironmentVariable("RAWDEV_MCP_TEST_EXE");
+        if (binary.isEmpty() || !QFileInfo::exists(workflowPhoto()))
+            QSKIP("Set RAWDEV_MCP_TEST_EXE and RAWDEV_TEST_WORKFLOW_RAW for an isolated MCP test");
+        using J=nlohmann::json;
+        const auto old=qgetenv("RAWDEV_AGENT_NAMESPACE");
+        const auto restore=qScopeGuard([&]{
+            if (old.isNull()) qunsetenv("RAWDEV_AGENT_NAMESPACE"); else qputenv("RAWDEV_AGENT_NAMESPACE",old);
+        });
+        qputenv("RAWDEV_AGENT_NAMESPACE",QByteArray::number(QCoreApplication::applicationPid()));
+        MainWindow window(false);
+        prepareTestWindow(window);
+        window.resize(1200,800);
+        window.show();
+        QVERIFY(window.openPath(workflowPhoto()));
+        QTRY_VERIFY_WITH_TIMEOUT(window.ready() && !window.busy(),60000);
+        auto *allow=window.findChild<QAction *>("agentAccess");
+        auto *stop=window.findChild<QAction *>("stopAgent");
+        QVERIFY(allow && stop && allow->isEnabled() && !allow->isChecked());
+        QProcess agent;
+        agent.start(binary,{"--mcp"});
+        QVERIFY(agent.waitForStarted(10000));
+        int id=0;
+        auto invoke=[&](std::string method,J params,J &response) {
+            J message={{"jsonrpc","2.0"},{"id",++id},{"method",method},{"params",params}};
+            agent.write(QByteArray::fromStdString(message.dump())+'\n');
+            QTRY_VERIFY_WITH_TIMEOUT(agent.canReadLine() || agent.state()==QProcess::NotRunning,40000);
+            QVERIFY2(agent.canReadLine(),agent.readAllStandardError().constData());
+            const auto reply=J::parse(agent.readLine().toStdString());
+            QCOMPARE(reply.at("id"),id);
+            QVERIFY2(reply.contains("result"),reply.dump().c_str());
+            response=reply.at("result");
+        };
+        J reply;
+        invoke("initialize",{{"protocolVersion","2025-06-18"}},reply);
+        QCOMPARE(reply.at("protocolVersion"),"2025-06-18");
+        agent.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
+        invoke("tools/list",J::object(),reply);
+        QVERIFY(reply.at("tools").size()>=9);
+        J result;
+        auto call=[&](std::string name,J args,bool error=false) {
+            invoke("tools/call",{{"name",name},{"arguments",args}},reply);
+            const auto body=reply.at("content").at(0).at("text").get<std::string>();
+            QVERIFY2(reply.value("isError",false)==error,body.c_str());
+            if (!error) result=J::parse(body);
+        };
+        call("photo_state",J::object(),true);
+        allow->trigger();
+        QVERIFY(stop->isVisible());
+        call("photo_state",J::object());
+        const auto token=result.at("photo");
+        QVERIFY(!result.contains("path"));
+        const auto initial=window.edits();
+        auto request=J{{"photo",token},{"revision",result.at("revision")}};
+        auto read=J{{"photo",token}};
+        call("read_controls",read);
+        QVERIFY(result.at("controls").contains("grade"));
+        call("preview",read);
+        auto png=QByteArray::fromBase64(QByteArray::fromStdString(reply["content"][1]["data"].get<std::string>()));
+        QVERIFY(!QImage::fromData(png,"PNG").isNull());
+        call("sample_pixel",{{"photo",token},{"x",100},{"y",100}});
+        QCOMPARE(result["linear_rec2020"].size(),3u);
+        auto edit=request;
+        edit["changes"]={{"grade",{{"exposure",99}}}};
+        call("adjust",edit,true);
+        edit["changes"]={{"unexpected",0}};
+        call("adjust",edit,true);
+        call("open_file",read,true);
+        QCOMPARE(window.edits(),initial);
+        edit["changes"]={{"grade",{{"exposure",.35}}},{"highlights","white"}};
+        call("adjust",edit);
+        QCOMPARE(window.edits().grade.exposure,.35f);
+        QCOMPARE(window.edits().highlights,HighlightMode::WhiteCeiling);
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),60000);
+        call("adjust",edit,true);
+        request["revision"]=result.at("revision");
+        call("undo_edit",request);
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),60000);
+        QCOMPARE(window.edits(),initial);
+        request["revision"]=result.at("revision");
+        auto layer=request;
+        layer["name"]="Agent example";
+        call("add_layer",layer);
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),60000);
+        request["revision"]=result.at("revision");
+        auto gradient=request;
+        gradient["layer"]=result.at("layer");
+        gradient["start"]={50,50};
+        gradient["end"]={500,300};
+        gradient["stops"]={{0,0},{.4,1},{1,.2}};
+        call("gradient",gradient);
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),60000);
+        QCOMPARE(window.edits().layers.back().adjustments.masks.front().shapes.front().gradient_stops.size(),3u);
+        request["revision"]=result.at("revision");
+        auto pixel=request;
+        pixel["x"]=55; pixel["y"]=68; pixel["rgb"]={1.5,.8,.1};
+        call("set_pixel",pixel);
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),60000);
+        call("sample_pixel",{{"photo",token},{"x",55},{"y",68}});
+        QVERIFY(std::abs(result.at("linear_rec2020")[0].get<float>()-1.5f)<.001f);
+        call("set_view",{{"photo",token},{"x",55},{"y",68},{"zoom",2.}});
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),60000);
+        auto manual=window.edits();
+        manual.grade.exposure=.15;
+        window.changeEdits(manual,"Manual");
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),60000);
+        call("photo_state",J::object());
+        QVERIFY(!result.at("can_undo_agent").get<bool>());
+        stop->trigger();
+        call("photo_state",J::object(),true);
+        allow->trigger();
+        call("preview",read,true);
+        QTemporaryDir tmp;
+        QVERIFY(window.saveProject(tmp.filePath("check.rawproc")));
+        QVERIFY(window.openPath(tmp.filePath("check.rawproc")));
+        QTRY_VERIFY_WITH_TIMEOUT(window.ready() && !window.busy(),60000);
+        QVERIFY(!allow->isChecked());
+        call("photo_state",J::object(),true);
+        agent.closeWriteChannel();
+        QVERIFY(agent.waitForFinished(10000));
+        QCOMPARE(agent.exitCode(),0);
+    }
     void gradient_editor_workflow() {
         if (!QFileInfo::exists(workflowPhoto()))
             QSKIP("Requires a local RAW");
@@ -6060,6 +6251,62 @@ class DesktopTests : public QObject {
             QTRY_VERIFY_WITH_TIMEOUT(window.ready() && !window.busy(), 60000);
             QCOMPARE(window.edits(), saved);
         }
+        inspector->showLocal();
+        panel->select(1,1);
+        panel->findChild<QTabWidget *>("maskProperties")->setCurrentIndex(1);
+        auto *points = panel->findChild<QPushButton *>("gradientPoints");
+        QVERIFY(points && points->isVisible());
+        const auto afterSimple = window.edits();
+        QTimer::singleShot(0,panel,[&] {
+            auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dlg) return;
+            auto *plot = dlg->findChild<GradientEditor *>("gradientPlot");
+            if (!plot) { dlg->reject(); return; }
+            const int ww=plot->width()-59, hh=plot->height()-44;
+            QTest::mouseClick(plot,Qt::LeftButton,{},QPoint(44+ww*.2,13+hh*.1));
+            QTest::mouseClick(plot,Qt::LeftButton,{},QPoint(44+ww*.57,13+hh*.93));
+            QTest::mouseClick(plot,Qt::LeftButton,{},QPoint(44+ww*.82,13+hh*.25));
+            QCoreApplication::processEvents();
+            if (qEnvironmentVariableIsSet("RAWDEV_CURVE_SHOT"))
+                dlg->grab().save(qEnvironmentVariable("RAWDEV_CURVE_SHOT"));
+            dlg->accept();
+        });
+        points->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),30000);
+        QCOMPARE(window.edits().masks.front().shapes.front().gradient_stops.size(),6u);
+        const auto custom=window.edits();
+        window.undoStack()->undo();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),30000);
+        QCOMPARE(window.edits(),afterSimple);
+        window.undoStack()->redo();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),30000);
+        QCOMPARE(window.edits(),custom);
+        MaskShape boundary;
+        boundary.kind="ellipse";
+        boundary.points={{size.width*.1f,size.height*.2f},{size.width*.8f,size.height*.9f}};
+        panel->addShape(boundary);
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),30000);
+        panel->select(1,1);
+        auto *within=panel->findChild<QComboBox *>("maskWithin");
+        QVERIFY(within && within->isVisible());
+        within->setCurrentIndex(within->findData(2));
+        QTRY_VERIFY_WITH_TIMEOUT(!window.busy(),30000);
+        QCOMPARE(window.edits().masks.front().shapes.front().within,2);
+        const auto linked=window.edits();
+        const auto linkedPath=tmp.filePath("linked.rawproc");
+        QVERIFY(window.saveProject(linkedPath));
+        QVERIFY(window.openPath(linkedPath));
+        QTRY_VERIFY_WITH_TIMEOUT(window.ready() && !window.busy(),60000);
+        QCOMPARE(window.edits(),linked);
+        inspector->showLocal();
+        panel->select(1,1);
+        panel->findChild<QTabWidget *>("maskProperties")->setCurrentIndex(1);
+        panel->findChild<QComboBox *>("maskPreviewStyle")->setCurrentIndex(0);
+        if (!panel->fill()) panel->togglePreview();
+        QCoreApplication::processEvents();
+        if(qEnvironmentVariableIsSet("RAWDEV_LINKED_SHOT"))
+            QVERIFY(sdrWindowSnapshot(window).scaledToWidth(1350,Qt::SmoothTransformation)
+                    .save(qEnvironmentVariable("RAWDEV_LINKED_SHOT")));
     }
     void ellipse_editor() {
         QTemporaryDir temp;
@@ -8462,6 +8709,17 @@ class DesktopTests : public QObject {
                 set.shapes.front().opacity = .62f;
                 set.shapes.front().invert = linear;
                 QVERIFY2(compare(e, 0) < 1.5e-4f, "Gradient midpoint preview differed from CPU export");
+            }
+            {
+                auto ramp = set.shapes.front();
+                ramp.id = 2;
+                ramp.within = area.id;
+                ramp.gradient_stops = {{0,.4f},{.25f,.9f},{.4f,.3f},{.8f,1},{1,0}};
+                set.shapes = {area,ramp};
+                for (bool linear : {false,true}) {
+                    set.shapes[1].gradient_linear = linear;
+                    QVERIFY2(compare(e,0) < 1.5e-4f,"Paired gradient GPU mismatch");
+                }
             }
             set.shapes = {area};
             set.shapes.front().kind = "ellipse";

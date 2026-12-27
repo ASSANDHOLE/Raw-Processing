@@ -37,7 +37,7 @@ struct Demosaicer {
 };
 std::span<const Demosaicer> demosaicers(RawLayout layout = RawLayout::Bayer);
 bool algorithm_valid(std::string_view algorithm, RawLayout layout = RawLayout::Bayer);
-enum class HighlightMode { None, Inpaint };
+enum class HighlightMode { None, Inpaint, WhiteCeiling };
 struct RawDetail {
     float mosaic_strength{};
     int dcb_iterations{2}, lmmse_iterations{2};

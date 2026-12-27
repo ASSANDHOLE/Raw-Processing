@@ -207,7 +207,7 @@ DefaultsDialog::DefaultsDialog(const EditorDefaults &defaults, const Edits *curr
         if (std::string_view(a.id) != "rawnind")
             algorithm_->addItem(a.label, a.id);
     highlights_ = combo(raw, "Single-photo highlights", "defaultHighlights");
-    highlights_->addItems({"Preserve RAW values", "Inpaint clipped highlights"});
+    highlights_->addItems({"Preserve RAW values", "Inpaint clipped highlights", "White ceiling"});
     auto *detailButton = new QPushButton("RAW detail…");
     detailButton->setToolTip("Demosaicing refinement and dual demosaicing");
     raw->addRow(detailButton);
@@ -342,7 +342,7 @@ void DefaultsDialog::refresh() {
     previewFont();
     const auto &e = draft_.edits;
     algorithm_->setCurrentIndex(algorithm_->findData(QString::fromStdString(e.algorithm)));
-    highlights_->setCurrentIndex(e.highlights == HighlightMode::Inpaint);
+    highlights_->setCurrentIndex(int(e.highlights));
     align_->setChecked(e.bracket.align);
     match_->setChecked(e.bracket.match_exposure);
     deghost_->setValue(qRound(100 * e.bracket.deghost));
@@ -372,7 +372,7 @@ EditorDefaults DefaultsDialog::values() const {
     d.appearance = selectedAppearance();
     auto &e = d.edits;
     e.algorithm = algorithm_->currentData().toString().toStdString();
-    e.highlights = highlights_->currentIndex() ? HighlightMode::Inpaint : HighlightMode::None;
+    e.highlights = static_cast<HighlightMode>(highlights_->currentIndex());
     e.bracket.align = align_->isChecked();
     e.bracket.match_exposure = match_->isChecked();
     e.bracket.deghost = deghost_->value() / 100.f;

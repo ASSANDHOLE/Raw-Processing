@@ -30,6 +30,22 @@ Brightness and hue ranges further restrict the combined shapes. Brightness is lo
 
 **Linear gradient** runs from the first circle to the second. Drag either end to set the direction and length. Hold Shift for 15° steps. Drag the line to move both endpoints. The diamond sets the position of half strength. For example, with mask strength 80% and set strength 50%, the three guides show 0%, 20% and 40%. Under **Shape**, choose **Smooth** or **Linear**, set **Midpoint** from 5% to 95%, or invert the direction. Projects with custom gradient settings require pipeline 28. The original smooth, centered gradient retains its previous project format.
 
+### Gradients with multiple peaks
+
+In **Shape → Gradient points…**, click in the graph to add points. The horizontal axis is distance from the first circle, and the vertical axis is strength. Use up to 16 points including the endpoints. Drag points, use the numeric fields for 0.1% steps, or right-click an interior point to remove it. Use **Smooth** for a continuous curve without overshoot or **Linear** for straight segments. The temporary preview changes as you edit. OK commits the curve as one undo step. Cancel restores the original. **Use simple midpoint** removes the custom points.
+
+Drag an interior diamond on the photograph to move it along the gradient. The percentages at the guides are the gradient strengths before any boundary is applied. Hover over the active mask for the strength at the pointer, including a linked boundary. With the Masks panel open, the readout next to **Show mask** also follows the pointer without requiring the tinted fill.
+
+### Limit an adjustment to another mask
+
+1. Add a boundary, such as an ellipse or a SAM object, to a local adjustment set.
+2. Draw a gradient or another shape in that same set. Select it and choose the boundary under **Shape → Within**.
+3. Press **M** to inspect the result. A 60% gradient within a 50% edge gives 30% coverage before set strength. The boundary stays editable and can limit several shapes. It no longer adds an independent fill while linked.
+
+The boundary is identified by its mask ID. Reordering keeps the link intact. Disabling the boundary suppresses the linked shape. To delete a boundary, first choose **No boundary** on the shapes using it. A boundary cannot itself depend on another mask. Range filters still operate on the combined set.
+
+Custom gradient points, linked masks and White ceiling require project pipeline 29 (Raw Processing 1.3.7 or later). Keep an older copy with **Save project as** if you need to reopen your original with an earlier editor.
+
 ## Independent isolation switches
 
 **Ignore global adjustments** starts from the reconstructed image before global noise/sharpening, WB, tone, color, curves, vignette and defringing. RAW reconstruction, bracket merging, optical geometry/CA and RAW refinement remain shared. Other ordinary local sets still apply in their list order. Internally a parallel local stack without global edits preserves those overlapping edits; this checkbox does not make a set exclusive.

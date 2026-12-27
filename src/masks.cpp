@@ -116,6 +116,18 @@ void validate_mask(const MaskShape &s, int w, int h) {
     const bool polygon = s.kind == "polygon", brush = s.kind == "brush", raster = s.kind == "raster";
     if (s.kind != "rectangle" && s.kind != "ellipse" && s.kind != "linear" && !polygon && !brush && !raster)
         throw std::invalid_argument("Unknown mask shape");
+    if (!s.gradient_stops.empty()) {
+        const auto &stops = s.gradient_stops;
+        if (s.kind != "linear" || stops.size() < 2 || stops.size() > 16 ||
+            stops.front().x != 0 || stops.back().x != 1)
+            throw std::invalid_argument("Gradient needs 2 to 16 stops from 0% to 100%");
+        float previous = -1;
+        for (const auto &stop : stops) {
+            if (!range(stop.x, 0, 1) || !range(stop.y, 0, 1) || stop.x - previous < .0009f)
+                throw std::invalid_argument("Invalid or overlapping gradient stops");
+            previous = stop.x;
+        }
+    }
     if (!range(s.gradient_midpoint, .05f, .95f) ||
         (s.kind != "linear" && (s.gradient_midpoint != .5f || s.gradient_linear)))
         throw std::invalid_argument("Invalid gradient settings");
@@ -196,6 +208,7 @@ void validate_masks(const std::vector<MaskGroup> &groups, int w, int h) {
             if (!shape_ids.insert(s.id).second)
                 throw std::invalid_argument("Duplicate mask ID");
         }
+        (void)MaskLinks(g);
         if (points > 2048)
             throw std::invalid_argument("Maximum 2048 points per adjustment set");
         validate_adjustments(g.grade, g.white_balance, {}, {}, {}, {}, {}, {});
@@ -226,6 +239,51 @@ MaskPoint ellipse_axis(float degrees) {
     const float angle = degrees * (std::numbers::pi_v<float> / 180.f);
     return {std::cos(angle), std::sin(angle)};
 }
+MaskLinks::MaskLinks(const MaskGroup &group) {
+    parent.fill(-1);
+    const auto &shapes = group.shapes;
+    if (shapes.size() > parent.size())
+        throw std::invalid_argument("Too many shapes");
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        if (!shapes[i].within)
+            continue;
+        const auto it = std::find_if(shapes.begin(), shapes.end(), [&](const auto &s) {
+            return s.id == shapes[i].within;
+        });
+        if (it == shapes.end() || it->within)
+            throw std::invalid_argument("Choose an independent mask in the same set for Within");
+        parent[i] = int(it - shapes.begin());
+        stencil[parent[i]] = true;
+    }
+}
+float gradient_strength(const MaskShape &s, float t) {
+    t = std::clamp(t,0.f,1.f);
+    const auto &stops = s.gradient_stops;
+    if (stops.empty()) {
+        const float mid = s.gradient_midpoint;
+        if (mid != .5f)
+            t = t * (1 - mid) / (t * (1 - mid) + (1 - t) * mid);
+        return s.gradient_linear ? t : smooth(t);
+    }
+    size_t i = 1;
+    while (i + 1 < stops.size() && t > stops[i].x)
+        ++i;
+    const auto &a = stops[i-1], &b = stops[i];
+    const float width = b.x - a.x;
+    const float f = (t - a.x) / width;
+    if (s.gradient_linear)
+        return std::lerp(a.y,b.y,f);
+    // Monotone cubic Hermite interpolation. Flat extrema avoid overshooting
+    // a requested peak or trough, even for tightly spaced stops.
+    const auto tangent = [&](size_t k) {
+        if (!k || k + 1 == stops.size()) return 0.f;
+        const auto l = stops[k-1], m = stops[k], r = stops[k+1];
+        const float u = (m.y-l.y)/(m.x-l.x), v = (r.y-m.y)/(r.x-m.x);
+        return u*v > 0 ? 2*u*v/(u+v) : 0.f;
+    };
+    return std::clamp(std::lerp(a.y,b.y,smooth(f)) +
+        width*f*(1-f)*((1-f)*tangent(i-1) - f*tangent(i)), 0.f, 1.f);
+}
 float mask_weight(const MaskShape &s, float x, float y) {
     if (!s.enabled || s.points.empty())
         return 0;
@@ -238,11 +296,7 @@ float mask_weight(const MaskShape &s, float x, float y) {
         const float dx = b.x - a.x, dy = b.y - a.y;
         float t = std::clamp(((x - a.x) * dx + (y - a.y) * dy) /
                              std::max(dx * dx + dy * dy, 1e-12f), 0.f, 1.f);
-        // A rational bias keeps the slope continuous across the midpoint.
-        const float mid = s.gradient_midpoint;
-        if (mid != .5f)
-            t = t * (1 - mid) / (t * (1 - mid) + (1 - t) * mid);
-        weight = s.gradient_linear ? t : smooth(t);
+        weight = gradient_strength(s, t);
     } else {
         if (s.kind == "rectangle")
             d = std::min({x - std::min(a.x, b.x), std::max(a.x, b.x) - x, y - std::min(a.y, b.y),
@@ -306,17 +360,23 @@ float mask_brightness_ev(Rgb reference) {
     return std::log2(std::max(y, 1e-12f) / .18f);
 }
 float mask_group_weight(const MaskGroup &g, float x, float y, Rgb reference,
-                        std::span<const std::shared_ptr<const CoordinateField>> fields) {
+                        std::span<const std::shared_ptr<const CoordinateField>> fields, const MaskLinks *links) {
     if (!g.enabled || !g.hasCoverage())
         return 0;
+    std::optional<MaskLinks> local;
+    if (!links)
+        links = &local.emplace(g);
     float w = g.whole_image ? 1.f : 0.f;
     bool active = g.whole_image;
     for (size_t i = 0; i < g.shapes.size(); ++i) {
         const auto &s = g.shapes[i];
-        if (!s.enabled)
+        const int clip = links->parent[i];
+        if (!s.enabled || links->stencil[i] || (clip >= 0 && !g.shapes[clip].enabled))
             continue;
         active = true;
-        const float v = projected_mask_weight(s, x, y, fields.empty() ? nullptr : fields[i].get());
+        float v = projected_mask_weight(s, x, y, fields.empty() ? nullptr : fields[i].get());
+        if (clip >= 0)
+            v *= projected_mask_weight(g.shapes[clip], x, y, fields.empty() ? nullptr : fields[clip].get());
         if (s.operation == "add")
             w = std::max(w, v);
         else if (s.operation == "subtract")
@@ -499,18 +559,20 @@ std::shared_ptr<const MaskCoverage> MaskCoverageCache::coverage(const MaskGroup 
         p.entries.erase(it);
     auto result = std::make_shared<MaskCoverage>();
     const auto fields = mask_fields(key, p.geometry, cancel);
+    const MaskLinks links(key);
     cv::Rect bounds;
     bool active = false;
     for (size_t i = 0; i < key.shapes.size(); ++i) {
         const auto &s = key.shapes[i];
-        if (!s.enabled)
+        const int parent = links.parent[i];
+        if (!s.enabled || links.stencil[i] || (parent >= 0 && !key.shapes[parent].enabled))
             continue;
         active = true;
-        if (!range(s.rotation, -180, 180) || (s.rotation != 0 && s.kind != "ellipse"))
-        throw std::invalid_argument("Invalid ellipse rotation");
-    if (s.operation != "add" || s.opacity == 0)
+        if (s.operation != "add" || s.opacity == 0)
             continue;
         auto b = shape_bounds(s, p.width, p.height, fields.empty() ? nullptr : fields[i].get());
+        if (parent >= 0)
+            b &= shape_bounds(key.shapes[parent], p.width, p.height, fields.empty() ? nullptr : fields[parent].get());
         bounds = bounds.empty() ? b : bounds | b;
     }
     if (key.whole_image || (active && key.invert))
@@ -530,7 +592,7 @@ std::shared_ptr<const MaskCoverage> MaskCoverageCache::coverage(const MaskGroup 
             check_cancelled(cancel);
             for (int x = bounds.x; x < bounds.x + bounds.width; ++x)
                 result->weights[size_t(y - bounds.y) * bounds.width + x - bounds.x] =
-                    mask_group_weight(geometric, x + .5f, y + .5f, {}, fields);
+                    mask_group_weight(geometric, x + .5f, y + .5f, {}, fields, &links);
         }
     });
     check_cancelled(cancel);

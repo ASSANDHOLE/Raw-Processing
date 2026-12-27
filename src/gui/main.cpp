@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR GPL-3.0-or-later
 // Copyright (c) 2026 Raw Processing contributors
 #include "theme.hpp"
+#include "agent_control.hpp"
 #include "defaults.hpp"
 #include "window.hpp"
 #include <QApplication>
@@ -30,6 +31,11 @@ class MacFileOpenHandler : public QObject {
 #include <QTimer>
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--mcp") {
+        QCoreApplication app(argc,argv);
+        QCoreApplication::setApplicationVersion(QStringLiteral(RAWDEV_VERSION));
+        return rawdev::gui::runAgentStdio();
+    }
     if (!qEnvironmentVariableIsSet("OMP_NUM_THREADS"))
         qputenv("OMP_NUM_THREADS", "8");
     rawdev::gui::configure_ui_font_backend();

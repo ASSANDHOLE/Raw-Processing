@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR GPL-3.0-or-later
 // Copyright (c) 2026 Raw Processing contributors
 #include "viewport.hpp"
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QColorSpace>
 #include <QColorDialog>
 #include <QActionGroup>
@@ -642,6 +644,29 @@ QImage Viewport::hdrReadback() {
     renderHdr(false, true);
     return hdr_->readback();
 }
+std::optional<Rgb> Viewport::sampleForAgent(QPoint photo, const std::shared_ptr<const Image> &processed, int orientation) {
+    const int width = gpu_frame_ ? gpu_frame_->width : processed ? processed->width : 0;
+    const int height = gpu_frame_ ? gpu_frame_->height : processed ? processed->height : 0;
+    if (!width || !height)
+        throw std::invalid_argument("Full-resolution sample unavailable.");
+    const auto pos = display_to_sensor({photo.x()+.5,photo.y()+.5},width,height,gpu_frame_ ? flip_ : orientation);
+    const int x = int(std::floor(pos.x)), y = int(std::floor(pos.y));
+    if (x<0 || x>=width || y<0 || y>=height)
+        throw std::invalid_argument("Pixel outside the current image.");
+#ifdef Q_OS_WIN
+    // A hidden or minimized editor can finish developing without presenting a frame.
+    // Bind the current shared texture before requesting its asynchronous pixel probe.
+    if (gpu_frame_ && hdr_ && !hdr_->setGpuFrame(gpu_frame_, 0))
+        return {};
+#endif
+    if (gpu_frame_ && hdr_)
+        return hdr_->trySamplePixel(*gpu_frame_,x,y);
+    if (gpu_frame_ && !gpu_frame_->levels.empty())
+        return gpu_frame_->sample(0,y*width+x);
+    if (processed && processed->width==width && processed->height==height)
+        return processed->pixels[size_t(y)*width+x];
+    throw std::invalid_argument("No developed image.");
+}
 QImage Viewport::sdrSnapshot() {
     if (directGpuActive()) {
         renderHdr(true);
@@ -940,6 +965,14 @@ bool Viewport::event(QEvent *event) {
             if (source_width_ && !panning_ && std::isfinite(factor) && factor > 0 && factor != 1)
                 zoomByAt(factor, mapFromGlobal(gesture->globalPosition()));
             event->accept();
+            return true;
+        }
+    }
+    if (event->type() == QEvent::ToolTip && !panning_ && !crop_->active() && !pixel_mode_ &&
+        !white_balance_tool_ && !photo_pick_tool_ && masks_->staticGuides()) {
+        const auto *help = static_cast<QHelpEvent *>(event);
+        if (auto strength = masks_->strengthAt(help->pos(),true); strength && *strength > 0) {
+            QToolTip::showText(help->globalPos(),tr("Mask strength  %1%").arg(*strength*100,0,'f',1),this);
             return true;
         }
     }

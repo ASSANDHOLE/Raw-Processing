@@ -1,8 +1,8 @@
-# Raw Processing 1.3.6 for Apple silicon
+# Raw Processing 1.3.7 for Apple silicon
 
 ## Install or update
 
-1. Save open projects and quit Raw Processing. Open **Raw-Processing-1.3.6-arm64.dmg**.
+1. Save open projects and quit Raw Processing. Open **Raw-Processing-1.3.7-arm64.dmg**.
 2. Drag **Raw Processing** onto **Applications**. Choose **Replace** to update a previous installation.
 3. Eject the disk image and launch **Raw Processing** from Applications.
 4. If prompted about Sony ARW files, choose **Make Default** to open them in Raw Processing or **Keep Current** to preserve your viewer. You can choose **File → Make Default for Sony ARW…** later.
@@ -16,6 +16,12 @@ The build targets Apple silicon on macOS 14 or later. It was tested on macOS 27.
 - New mask projects use pipeline 26. Keep an original copy with **Save project as** when older editors still need to read it.
 - Keep the original RAW file or capture group with its project. The DMG contains the editor, resources and native libraries. It excludes photos and personal projects.
 - SAM and ViTMatte reuse verified files from the standard RawProcessing models folder in your account’s Library/Application Support. On another Mac, install the models on first use or select the folder containing your existing files. Previously saved masks still open offline.
+
+## Changes in 1.3.7
+
+- Press M to preview local mask strength. Use Gradient points for more complex transitions and Within to limit an edit to another mask in the same set.
+- Inpaint estimates the tint of blown light cores. White ceiling makes the cores neutral at the white-balanced sensor peak. Custom gradient stops, linked masks and White ceiling use pipeline 29.
+- Agent access is off by default. Use Edit → Allow agent for this photo… to connect an MCP client to the current image. The editor keeps control of saving and export.
 
 ## Changes in 1.3.6
 

@@ -205,12 +205,16 @@ void writeProjectFile(const QString &path, Json document, const Edits &edits) {
     const auto requireVersion = [&](const LayerAdjustments &stage) {
         for (const auto &group : stage.masks)
             for (const auto &shape : group.shapes) {
-                if (shape.gradient_linear || shape.gradient_midpoint != .5f)
+                if (shape.within || !shape.gradient_stops.empty())
+                    document["pipeline_version"] = 29;
+                else if ((shape.gradient_linear || shape.gradient_midpoint != .5f) && document.at("pipeline_version") < 28)
                     document["pipeline_version"] = 28;
                 else if (shape.rotation != 0 && document.at("pipeline_version") < 27)
                     document["pipeline_version"] = 27;
             }
     };
+    if (edits.highlights == HighlightMode::WhiteCeiling)
+        document["pipeline_version"] = 29;
     requireVersion(edits);
     for (const auto &layer : edits.layers)
         requireVersion(layer.adjustments);
@@ -298,7 +302,7 @@ ProjectData readProjectFile(const QString &path) {
     require(!binary || !document.contains("mask_payloads"), "Unexpected JSON images in compact project");
     if (document.contains("mask_planes")) {
         const bool jxl = document.at("pipeline_version") == 26 || document.at("pipeline_version") == 27 ||
-                         document.at("pipeline_version") == 28;
+                         document.at("pipeline_version") == 28 || document.at("pipeline_version") == 29;
         require(jxl || document.at("pipeline_version") == 25, "Unsupported mask storage format");
         if (jxl)
             require(document.at("mask_codec") == (binary ? "jxl" : "jxl-z85"), "Invalid mask encoding");

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RawProcessing VERSION 1.3.6 LANGUAGES C CXX)
+project(RawProcessing VERSION 1.3.7 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -81,10 +81,12 @@ if(RAWDEV_BUILD_GUI)
         src/gui/viewport.cpp src/gui/viewport.hpp
         src/gui/crop_overlay.cpp src/gui/crop_overlay.hpp
         src/gui/mask_overlay.cpp src/gui/mask_overlay.hpp
+        src/gui/gradient_editor.cpp src/gui/gradient_editor.hpp
         src/gui/mask_panel.cpp src/gui/mask_panel.hpp
         src/gui/layer_panel.cpp src/gui/layer_panel.hpp
         src/gui/mask_edge_controls.cpp src/gui/mask_edge_controls.hpp
         src/gui/window.cpp src/gui/window.hpp src/gui/raw_help.hpp
+        src/gui/agent_control.cpp src/gui/agent_control.hpp src/gui/agent_protocol.cpp
         src/gui/project_storage.cpp src/gui/project_storage.hpp
         src/gui/project_codec.cpp src/gui/project_codec.hpp
         src/gui/model_store.cpp src/gui/model_store.hpp
@@ -214,7 +216,7 @@ if(RAWDEV_BUILD_GUI)
         set(rawdev_workflow_cases "")
         if(NOT RAWDEV_TEST_WITH_PHOTOS)
             set(rawdev_workflow_cases numeric_commit edge_commit_on_close edge_controls
-                ellipse_coverage_and_storage ellipse_interaction gradient_strength_preview mask_drawing brush_duplicate_delete
+                ellipse_coverage_and_storage ellipse_interaction gradient_strength_preview gradient_points_and_within mask_drawing brush_duplicate_delete
                 compact_project_storage gpu_processing crop_interaction curve_interaction
                 precise_curve_interaction repair_overlay_geometry matte_consent_on_repair)
         endif()

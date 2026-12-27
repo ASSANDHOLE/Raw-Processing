@@ -19,7 +19,7 @@ constexpr auto help = R"(rawdev - native floating-point RAW feasibility prototyp
 
   rawdev inspect INPUT.RAW
   rawdev develop INPUT.RAW --out DIRECTORY [--algorithms amaze,rcd,lmmse|all]
-                 [--ev STOPS] [--highlights none|inpaint] [--reference]
+                 [--ev STOPS] [--highlights none|inpaint|white] [--reference]
   rawdev compare FIRST.exr SECOND.exr
   rawdev crop INPUT.exr OUTPUT.ppm X Y WIDTH HEIGHT
 
@@ -29,7 +29,7 @@ Output: 32-bit FLOAT RGB ZIP EXR, explicit linear Rec.2020/D65 tags,
 SDR sRGB diagnostic PPMs, camera JPEG when available, and report.json.
 The output directory must not already exist. Originals are never modified.
 --reference also runs LibRaw AHD as a clipped 16-bit color sanity check.
---highlights inpaint explicitly enables upstream highlight color estimation.
+--highlights inpaint estimates local color. white gives blown light cores a neutral HDR peak.
 Its default is none; inpainting does not restore lost sensor measurements.
 Sensor orientation is retained so every algorithm shares identical coordinates.
 )";
@@ -110,9 +110,10 @@ int run(const std::vector<std::string>& args) {
         }
         else if (option == "--highlights") {
             highlight_name = args[i];
-            if (highlight_name != "none" && highlight_name != "inpaint")
-                throw std::invalid_argument("Highlights must be none or inpaint");
-            highlights = highlight_name == "inpaint" ? rawdev::HighlightMode::Inpaint : rawdev::HighlightMode::None;
+            if (highlight_name != "none" && highlight_name != "inpaint" && highlight_name != "white")
+                throw std::invalid_argument("Highlights must be none, inpaint or white");
+            highlights = highlight_name == "white" ? rawdev::HighlightMode::WhiteCeiling :
+                         highlight_name == "inpaint" ? rawdev::HighlightMode::Inpaint : rawdev::HighlightMode::None;
         }
         else if (option == "--ev") {
             std::size_t n{}; ev = std::stof(args[i], &n);
